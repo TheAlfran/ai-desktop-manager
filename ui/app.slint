@@ -1,0 +1,200 @@
+﻿import { Button, LineEdit, ListView } from "std-widgets.slint";
+
+export struct ChatMessage {
+    role: string, // "user" | "assistant" | "tool" | "error"
+    text: string,
+}
+
+component StatBar inherits VerticalLayout {
+    in property <string> label;
+    in property <float> value; // 0.0 ..= 1.0
+    in property <string> detail;
+    spacing: 4px;
+
+    HorizontalLayout {
+        Text { text: root.label; color: #cbd5e1; font-size: 12px; }
+        Text { text: root.detail; color: #94a3b8; font-size: 12px; horizontal-alignment: right; }
+    }
+
+    Rectangle {
+        height: 6px;
+        border-radius: 3px;
+        background: #1e293b;
+        Rectangle {
+            x: 0px;
+            width: parent.width * min(max(root.value, 0.0), 1.0);
+            height: parent.height;
+            border-radius: 3px;
+            background: root.value > 0.85 ? #f87171 : #38bdf8;
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "AI Desktop Manager";
+    preferred-width: 1040px;
+    preferred-height: 700px;
+    background: #020617;
+
+    in property <[ChatMessage]> messages;
+    in property <bool> busy;
+    in property <string> status: "Ready";
+    in property <string> host-text;
+    in property <float> cpu-usage;   // percent
+    in property <float> mem-usage;   // percent
+    in property <string> cpu-text;
+    in property <string> mem-text;
+    in property <bool> confirm-visible;
+    in property <string> confirm-text;
+
+    callback send(string);
+    callback quick-action(string);
+    callback confirm(bool);
+    callback clear-chat();
+
+    public function scroll-to-bottom() {
+        list.content-y = min(0px, list.visible-height - list.content-height);
+    }
+
+    function submit() {
+        if (input.text != "") {
+            root.send(input.text);
+            input.text = "";
+        }
+    }
+
+    HorizontalLayout {
+        // ---- Sidebar ---------------------------------------------------
+        Rectangle {
+            width: 250px;
+            background: #0b1220;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 14px;
+
+                Text { text: "AI Desktop Manager"; font-size: 18px; font-weight: 700; color: #f8fafc; }
+                Text { text: root.host-text; font-size: 12px; color: #64748b; wrap: word-wrap; }
+
+                StatBar { label: "CPU"; value: root.cpu-usage / 100; detail: root.cpu-text; }
+                StatBar { label: "Memory"; value: root.mem-usage / 100; detail: root.mem-text; }
+
+                Text { text: "Quick actions"; font-size: 12px; color: #94a3b8; font-weight: 700; }
+                Button {
+                    text: "System health check";
+                    enabled: !root.busy;
+                    clicked => { root.quick-action("Give me a short health check of this machine: CPU, memory, disk space, and the top processes. Flag anything unusual."); }
+                }
+                Button {
+                    text: "What's using memory?";
+                    enabled: !root.busy;
+                    clicked => { root.quick-action("Which processes are using the most memory right now? Summarize briefly."); }
+                }
+                Button {
+                    text: "Tidy my Desktop";
+                    enabled: !root.busy;
+                    clicked => { root.quick-action("Look at my Desktop folder and propose a way to organize it into subfolders. Show me the plan and don't move anything until I agree."); }
+                }
+                Button {
+                    text: "Review Downloads";
+                    enabled: !root.busy;
+                    clicked => { root.quick-action("Look at my Downloads folder and tell me what's taking the most space and what looks safe to archive."); }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                Button {
+                    text: "New conversation";
+                    enabled: !root.busy;
+                    clicked => { root.clear-chat(); }
+                }
+            }
+        }
+
+        // ---- Chat ------------------------------------------------------
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            list := ListView {
+                vertical-stretch: 1;
+                for m in root.messages: VerticalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 5px;
+                    padding-bottom: 5px;
+                    Rectangle {
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: m.role == "error" ? #b91c1c : #1e293b;
+                        background: m.role == "user" ? #1e3a8a
+                            : m.role == "tool" ? #0b1220
+                            : m.role == "error" ? #450a0a
+                            : #0f172a;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 4px;
+                            Text {
+                                text: m.role == "user" ? "You"
+                                    : m.role == "tool" ? "Tool call"
+                                    : m.role == "error" ? "Error"
+                                    : "Assistant";
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: m.role == "tool" ? #f59e0b : #94a3b8;
+                            }
+                            Text {
+                                text: m.text;
+                                wrap: word-wrap;
+                                font-size: m.role == "tool" ? 12px : 14px;
+                                color: m.role == "tool" ? #94a3b8 : #e2e8f0;
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                input := LineEdit {
+                    placeholder-text: "Ask me to check, find, or organize somethingâ€¦";
+                    enabled: !root.busy;
+                    accepted(text) => { root.submit(); }
+                }
+                Button {
+                    text: root.busy ? "Workingâ€¦" : "Send";
+                    primary: true;
+                    enabled: !root.busy && input.text != "";
+                    clicked => { root.submit(); }
+                }
+            }
+
+            Text { text: root.status; color: #64748b; font-size: 11px; }
+        }
+    }
+
+    // ---- Approval dialog for actions that change things ----------------
+    if root.confirm-visible: Rectangle {
+        background: #000000b0;
+        TouchArea { }  // swallow clicks behind the dialog
+        Rectangle {
+            width: 460px;
+            height: 240px;
+            background: #0f172a;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: #f59e0b;
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                Text { text: "Approve this action?"; font-size: 16px; font-weight: 700; color: #fbbf24; }
+                Text { text: root.confirm-text; wrap: word-wrap; color: #e2e8f0; vertical-stretch: 1; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button { text: "Deny"; clicked => { root.confirm(false); } }
+                    Button { text: "Allow"; primary: true; clicked => { root.confirm(true); } }
+                }
+            }
+        }
+    }
+}
