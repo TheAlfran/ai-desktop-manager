@@ -2,7 +2,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent;
+mod auth;
+mod bridge;
 mod claude;
+mod claude_code;
+mod locate;
 mod tools;
 mod ui_bridge;
 
@@ -17,9 +21,28 @@ pub enum UiEvent {
     UserMessage(String),
     Confirm(bool),
     Reset,
+    SignIn,
+    SignOut,
+}
+
+/// Load `.env` files before any threads start. Real environment variables win,
+/// then the `.env` next to the executable (installed app), then the one in the
+/// current folder (`cargo run` from the project).
+fn load_env_files() {
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(".env")));
+    let cwd = std::env::current_dir().ok().map(|d| d.join(".env"));
+    for path in [exe_dir, cwd].into_iter().flatten() {
+        let _ = dotenvy::from_path(&path); // missing file is fine; never overrides
+    }
 }
 
 fn main() -> anyhow::Result<()> {
+    // Started by Claude Code as an MCP server: no window, just stdio.
+    if std::env::args().any(|a| a == "--mcp-bridge") {
+        return bridge::run_mcp_server();
+    }
+
+    load_env_files();
     let ui = AppWindow::new()?;
     ui.set_messages(ModelRc::from(Rc::new(VecModel::<ChatMessage>::default())));
 
@@ -70,6 +93,19 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             let _ = tx.send(UiEvent::Reset);
+        }
+    });
+
+    ui.on_sign_in({
+        let tx = tx.clone();
+        move || {
+            let _ = tx.send(UiEvent::SignIn);
+        }
+    });
+    ui.on_sign_out({
+        let tx = tx.clone();
+        move || {
+            let _ = tx.send(UiEvent::SignOut);
         }
     });
 

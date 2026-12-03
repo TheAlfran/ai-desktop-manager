@@ -1,6 +1,9 @@
 //! Tokio side: routes UI events, runs the Claude tool-use loop, and streams system stats.
 
+use crate::auth;
+use crate::bridge;
 use crate::claude::Claude;
+use crate::claude_code::{self, ClaudeCode};
 use crate::tools::{self, ToolCtx};
 use crate::ui_bridge::Ui;
 use crate::{AppWindow, UiEvent};
@@ -17,17 +20,27 @@ const MAX_TOOL_OUTPUT: usize = 40_000;
 enum AgentCmd {
     Message(String),
     Reset,
+    /// Re-read credentials (after sign-in / sign-out).
+    ReloadAuth,
 }
 
 pub type PendingConfirm = Arc<Mutex<Option<oneshot::Sender<bool>>>>;
+
+/// `CHAT_BACKEND=api` uses the Claude API (billed per use); anything else uses
+/// the Claude Code CLI signed in with your own Claude plan.
+fn use_api_backend() -> bool {
+    std::env::var("CHAT_BACKEND").is_ok_and(|v| v.trim().eq_ignore_ascii_case("api"))
+}
 
 pub async fn run(mut rx: mpsc::UnboundedReceiver<UiEvent>, weak: slint::Weak<AppWindow>) {
     let ui = Ui(weak);
     tokio::spawn(stats_loop(ui.clone()));
 
     let pending: PendingConfirm = Arc::default();
+    let ctx = Arc::new(ToolCtx { ui: ui.clone(), pending: pending.clone() });
+    let api = use_api_backend();
     let (agent_tx, agent_rx) = mpsc::unbounded_channel();
-    tokio::spawn(agent_worker(agent_rx, ui.clone(), pending.clone()));
+    tokio::spawn(agent_worker(agent_rx, ui.clone(), ctx, api));
 
     // Approvals are answered here, not in the worker, because the worker
     // is blocked inside a tool call while it waits for one.
@@ -43,6 +56,35 @@ pub async fn run(mut rx: mpsc::UnboundedReceiver<UiEvent>, weak: slint::Weak<App
                 if let Some(sender) = pending.lock().unwrap().take() {
                     let _ = sender.send(ok);
                 }
+            }
+            UiEvent::SignIn | UiEvent::SignOut => {
+                let signing_in = matches!(event, UiEvent::SignIn);
+                let (ui, agent_tx) = (ui.clone(), agent_tx.clone());
+                // Runs beside the worker, so the window stays responsive while the browser is open.
+                tokio::spawn(async move {
+                    ui.set_signing_in(true);
+                    ui.set_status(if signing_in {
+                        "Finish signing in in your browser…"
+                    } else {
+                        "Signing out…"
+                    });
+                    let result = match (api, signing_in) {
+                        (true, true) => auth::login().await,
+                        (true, false) => auth::logout().await,
+                        (false, true) => claude_code::login().await,
+                        (false, false) => claude_code::logout().await,
+                    };
+                    match result {
+                        Ok(()) => {
+                            let _ = agent_tx.send(AgentCmd::ReloadAuth);
+                        }
+                        Err(e) => {
+                            ui.push("error", format!("{e:#}"));
+                            ui.set_status("Ready");
+                        }
+                    }
+                    ui.set_signing_in(false);
+                });
             }
         }
     }
@@ -72,34 +114,67 @@ async fn stats_loop(ui: Ui) {
     }
 }
 
-async fn agent_worker(mut rx: mpsc::UnboundedReceiver<AgentCmd>, ui: Ui, pending: PendingConfirm) {
-    let claude = match Claude::from_env() {
-        Ok(c) => {
-            ui.set_status(format!("Ready · {}", c.model()));
-            Some(c)
-        }
-        Err(e) => {
-            ui.push("error", e.to_string());
-            None
-        }
-    };
-    let ctx = ToolCtx { ui: ui.clone(), pending };
+enum Backend {
+    /// Claude Code CLI on your Claude plan.
+    Plan(Option<ClaudeCode>),
+    /// Claude API, billed per use.
+    Api { claude: Option<Claude>, history: Vec<Value> },
+}
+
+async fn agent_worker(mut rx: mpsc::UnboundedReceiver<AgentCmd>, ui: Ui, ctx: Arc<ToolCtx>, api: bool) {
     let system = system_prompt();
-    let mut history: Vec<Value> = Vec::new();
+    let mut backend = if api {
+        Backend::Api { claude: connect(&ui, false).await, history: Vec::new() }
+    } else {
+        let started = match bridge::start(ctx.clone()).await {
+            Ok(b) => ClaudeCode::new(&b),
+            Err(e) => Err(e),
+        };
+        let cc = match started {
+            Ok(cc) => Some(cc),
+            Err(e) => {
+                ui.push("error", format!("Could not set up Claude Code: {e:#}"));
+                None
+            }
+        };
+        refresh_plan_auth(&ui).await;
+        Backend::Plan(cc)
+    };
 
     while let Some(cmd) = rx.recv().await {
-        match cmd {
-            AgentCmd::Reset => {
+        match (&mut backend, cmd) {
+            (Backend::Plan(cc), AgentCmd::Reset) => {
+                if let Some(cc) = cc {
+                    cc.reset();
+                }
+                ui.set_status("New conversation");
+            }
+            (Backend::Api { history, .. }, AgentCmd::Reset) => {
                 history.clear();
                 ui.set_status("New conversation");
             }
-            AgentCmd::Message(text) => {
+            (Backend::Plan(_), AgentCmd::ReloadAuth) => refresh_plan_auth(&ui).await,
+            (Backend::Api { claude, .. }, AgentCmd::ReloadAuth) => *claude = connect(&ui, true).await,
+            (Backend::Plan(cc), AgentCmd::Message(text)) => {
+                match cc {
+                    None => ui.push("error", "Claude Code isn't set up; see the error above."),
+                    Some(cc) => {
+                        ui.set_status("Thinking…");
+                        if let Err(e) = cc.ask(&text, &system, &ui).await {
+                            ui.push("error", format!("{e:#}"));
+                        }
+                    }
+                }
+                ui.set_busy(false);
+                ui.set_status("Ready");
+            }
+            (Backend::Api { claude, history }, AgentCmd::Message(text)) => {
                 match claude.as_ref() {
-                    None => ui.push("error", "ANTHROPIC_API_KEY is not set. Set it and restart the app."),
+                    None => ui.push("error", "You're not signed in. Click \"Sign in\" in the sidebar, or put ANTHROPIC_API_KEY in .env and restart."),
                     Some(claude) => {
                         let start = history.len();
                         history.push(json!({ "role": "user", "content": text }));
-                        if let Err(e) = run_turn(claude, &system, &ctx, &mut history).await {
+                        if let Err(e) = run_turn(claude, &system, &ctx, history).await {
                             // Roll back so the history never ends in an unanswered tool_use.
                             history.truncate(start);
                             ui.push("error", format!("{e:#}"));
@@ -109,6 +184,33 @@ async fn agent_worker(mut rx: mpsc::UnboundedReceiver<AgentCmd>, ui: Ui, pending
                 ui.set_busy(false);
                 ui.set_status("Ready");
             }
+        }
+    }
+}
+
+async fn refresh_plan_auth(ui: &Ui) {
+    let (ok, text) = claude_code::auth_summary().await;
+    ui.set_auth(if ok { "plan" } else { "plan-none" }, text);
+    ui.set_status(if ok { "Ready · Claude plan" } else { "Not signed in" });
+}
+
+/// Resolves credentials and shows the result in the sidebar.
+/// `report` puts a failure in the chat (after a sign-in/out); at startup the sidebar is enough.
+async fn connect(ui: &Ui, report: bool) -> Option<Claude> {
+    match Claude::connect().await {
+        Ok(c) => {
+            let kind = if c.auth().is_profile() { "profile" } else { "key" };
+            ui.set_auth(kind, c.auth().describe().to_string());
+            ui.set_status(format!("Ready · {}", c.model()));
+            Some(c)
+        }
+        Err(e) => {
+            ui.set_auth("none", "Not signed in".to_string());
+            ui.set_status("Not signed in");
+            if report {
+                ui.push("error", format!("{e:#}"));
+            }
+            None
         }
     }
 }

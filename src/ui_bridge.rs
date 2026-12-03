@@ -54,6 +54,18 @@ impl Ui {
         });
     }
 
+    /// `kind`: "plan" | "plan-none" (Claude Code) or "none" | "key" | "profile" (API)
+    pub fn set_auth(&self, kind: &'static str, text: String) {
+        self.with(move |ui| {
+            ui.set_auth_kind(kind.into());
+            ui.set_auth_text(text.into());
+        });
+    }
+
+    pub fn set_signing_in(&self, on: bool) {
+        self.with(move |ui| ui.set_signing_in(on));
+    }
+
     pub fn show_confirm(&self, text: String) {
         self.with(move |ui| {
             ui.set_confirm_text(text.into());

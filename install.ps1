@@ -25,9 +25,19 @@ try {
     $targetDir = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
 } finally { Pop-Location }
 
+if (Get-Process ai-desktop-manager -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {
+    throw "$name is running. Close it, then run this script again."
+}
 New-Item -ItemType Directory -Force $installDir | Out-Null
 Copy-Item (Join-Path $targetDir 'release\ai-desktop-manager.exe') $exe -Force
 Write-Host "Installed $exe"
+
+# The installed app reads the .env that sits next to its executable.
+$envFile = Join-Path $PSScriptRoot '.env'
+if (Test-Path $envFile) {
+    Copy-Item $envFile (Join-Path $installDir '.env') -Force
+    Write-Host "Copied .env to $installDir"
+}
 
 $shell = New-Object -ComObject WScript.Shell
 $links = @($startLink) + $(if ($Desktop) { $deskLink } else { @() })
@@ -40,7 +50,5 @@ foreach ($link in $links) {
     Write-Host "Shortcut: $link"
 }
 
-if (-not [Environment]::GetEnvironmentVariable('ANTHROPIC_API_KEY', 'User')) {
-    Write-Warning "ANTHROPIC_API_KEY is not saved for your user account. Set it once with:"
-    Write-Host "  [Environment]::SetEnvironmentVariable('ANTHROPIC_API_KEY', 'sk-ant-...', 'User')"
-}
+Write-Host "Chat uses your Claude plan via Claude Code (winget install Anthropic.ClaudeCode); click 'Sign in with Claude' in the app."
+Write-Host "Set CHAT_BACKEND=api in .env to use the per-use Claude API instead."

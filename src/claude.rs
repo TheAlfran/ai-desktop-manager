@@ -1,6 +1,7 @@
 //! Minimal async Claude Messages API client over raw HTTP (there is no official Rust SDK).
 
-use anyhow::{anyhow, bail, Context, Result};
+use crate::auth::{Auth, OAUTH_BETA};
+use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -12,26 +13,29 @@ const MAX_ATTEMPTS: u32 = 3;
 
 pub struct Claude {
     http: reqwest::Client,
-    api_key: String,
+    auth: Auth,
     model: String,
 }
 
 impl Claude {
-    /// Reads `ANTHROPIC_API_KEY` and an optional `CLAUDE_MODEL` override.
-    pub fn from_env() -> Result<Self> {
-        let api_key = std::env::var("ANTHROPIC_API_KEY")
+    /// Resolves credentials (API key, token, or `ant` sign-in) and the optional `CLAUDE_MODEL`.
+    pub async fn connect() -> Result<Self> {
+        let auth = Auth::resolve().await?;
+        let model = std::env::var("CLAUDE_MODEL")
             .ok()
-            .filter(|k| !k.trim().is_empty())
-            .ok_or_else(|| anyhow!("ANTHROPIC_API_KEY is not set. Set it and restart the app."))?;
-        let model = std::env::var("CLAUDE_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(600))
-            .build()?;
-        Ok(Self { http, api_key, model })
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| DEFAULT_MODEL.to_string());
+        let http = reqwest::Client::builder().timeout(Duration::from_secs(600)).build()?;
+        Ok(Self { http, auth, model })
     }
 
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    pub fn auth(&self) -> &Auth {
+        &self.auth
     }
 
     /// Server-side refusal fallbacks are only accepted on some models.
@@ -40,7 +44,8 @@ impl Claude {
             .contains(&self.model.as_str())
     }
 
-    /// One Messages API call. Retries 408/429/5xx and connection errors.
+    /// One Messages API call. Retries 408/429/5xx and connection errors,
+    /// and fetches a fresh sign-in token once on a 401.
     pub async fn send(&self, system: &str, tools: &Value, messages: &[Value]) -> Result<Value> {
         let mut body = json!({
             "model": self.model,
@@ -52,22 +57,28 @@ impl Claude {
             // Auto-caching: caches tools + system + history up to the last block.
             "cache_control": { "type": "ephemeral" },
         });
+        let mut betas = Vec::new();
         if self.supports_fallbacks() {
             body["fallbacks"] = json!("default");
+            betas.push(FALLBACK_BETA);
+        }
+        if self.auth.is_oauth() {
+            betas.push(OAUTH_BETA);
         }
 
         let mut attempt = 0;
+        let mut refreshed_token = false;
         loop {
             attempt += 1;
             let mut req = self
                 .http
                 .post(API_URL)
-                .header("x-api-key", &self.api_key)
                 .header("anthropic-version", API_VERSION)
                 .json(&body);
-            if self.supports_fallbacks() {
-                req = req.header("anthropic-beta", FALLBACK_BETA);
+            if !betas.is_empty() {
+                req = req.header("anthropic-beta", betas.join(","));
             }
+            let req = self.auth.apply(req).await?;
 
             let resp = match req.send().await {
                 Ok(r) => r,
@@ -96,12 +107,20 @@ impl Claude {
             }
 
             let code = status.as_u16();
+            if code == 401 && self.auth.is_profile() && !refreshed_token {
+                refreshed_token = true;
+                self.auth.invalidate().await;
+                continue;
+            }
             let retryable = should_retry_header.unwrap_or(code == 408 || code == 429 || code >= 500);
             if retryable && attempt < MAX_ATTEMPTS {
                 tokio::time::sleep(backoff(attempt, retry_after)).await;
                 continue;
             }
             let msg = value["error"]["message"].as_str().unwrap_or("unknown error");
+            if code == 401 && self.auth.is_profile() {
+                bail!("Your sign-in has expired or was revoked ({msg}). Click \"Sign in\" again.");
+            }
             bail!("Claude API error {code}: {msg}");
         }
     }
