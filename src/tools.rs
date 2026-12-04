@@ -1,10 +1,12 @@
 //! Desktop tools Claude can call. Anything that changes the machine asks the user first.
 
 use crate::agent::PendingConfirm;
+use crate::safety::{self, Use};
 use crate::ui_bridge::Ui;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use sysinfo::{Disks, ProcessesToUpdate, System};
 use tokio::sync::oneshot;
@@ -14,6 +16,10 @@ const MAX_DIR_ENTRIES: usize = 300;
 pub struct ToolCtx {
     pub ui: Ui,
     pub pending: PendingConfirm,
+    /// Answer to the chat's "Delete" card (button click), separate from the modal's answer.
+    pub action: PendingConfirm,
+    /// Details of the change in the open dialog, for "Is it safe?". Empty when no dialog is open.
+    pub review: Mutex<String>,
 }
 
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
@@ -57,10 +63,93 @@ pub fn definitions() -> Value {
         tool("open_path",
              "Open a file or folder with its default application. Asks the user for approval.",
              json!({ "path": path }), &["path"]),
+        tool("move_to_recycle_bin",
+             "Delete files or folders by moving them to the Windows Recycle Bin, where the user can restore them. Never deletes permanently: refused on drives without a Recycle Bin, for items too big for it, and in protected locations. Prefer moving to an Archive folder for tidying; use this only when the user wants things deleted. Asks the user for approval.",
+             json!({
+                 "paths": { "type": "array", "items": { "type": "string" }, "description": "Absolute paths, at most 100." }
+             }), &["paths"]),
+        tool("load_skill",
+             "Load the full step-by-step instructions of a saved skill. Call it before a job that matches one of the skills listed in your instructions.",
+             json!({ "id": { "type": "string", "description": "The skill's id, e.g. tidy-downloads." } }), &["id"]),
+        tool("folder_size",
+             "Measure a folder and everything inside it: total size and file count, its largest subfolders and its largest files. Can take a while on very big folders.",
+             json!({
+                 "path": path,
+                 "limit": { "type": "integer", "description": "How many subfolders and files to list (1-50)." }
+             }), &["path", "limit"]),
+        tool("search_files",
+             "Search a folder and everything inside it for files and folders by name, case-insensitive. A query with * is a wildcard pattern (e.g. *.msi, Screenshot*); otherwise any name containing the text matches.",
+             json!({
+                 "path": path,
+                 "query": { "type": "string" },
+                 "limit": { "type": "integer", "description": "How many matches to return (1-200)." }
+             }), &["path", "query", "limit"]),
+        tool("find_duplicates",
+             "Find files with identical content in a folder and everything inside it. Only files of at least min_size_mb are compared.",
+             json!({
+                 "path": path,
+                 "min_size_mb": { "type": "number", "description": "Smallest file size to compare, in MB (e.g. 1)." }
+             }), &["path", "min_size_mb"]),
+        tool("list_startup_items",
+             "List the programs that start automatically when the user signs in to Windows (registry Run keys and Startup folders).",
+             json!({}), &[]),
+        tool("find_app_leftovers",
+             "Check whether an app is installed (Windows' installed-programs list, Program Files, running processes) and look for folders it left behind in AppData and ProgramData. Use it for questions like \"is X installed?\" or \"does X still exist?\". If the app is gone, the leftover folders it lists as deletable can be removed with move_to_recycle_bin, but only when the user asks you to delete them.",
+             json!({ "name": { "type": "string", "description": "The app's name, e.g. Discord or Adobe Reader (at least 3 letters)." } }), &["name"]),
+        tool("photo_dates",
+             "List the photos and videos directly inside a folder with the date each was taken (from the photo's EXIF data, or the file's modified date if it has none).",
+             json!({ "path": path }), &["path"]),
     ])
 }
 
+/// Tools that only look. Every other tool changes something, so it can only run
+/// through `plan_change` and the approval dialog: a new tool that isn't listed
+/// here can never skip approval by accident.
+const READ_ONLY: &[&str] = &[
+    "get_known_folders",
+    "get_system_info",
+    "list_processes",
+    "list_directory",
+    "load_skill",
+    "folder_size",
+    "search_files",
+    "find_duplicates",
+    "list_startup_items",
+    "find_app_leftovers",
+    "photo_dates",
+];
+
+pub fn needs_approval(name: &str) -> bool {
+    !READ_ONLY.contains(&name)
+}
+
+/// Shows a tool call in the chat. Loading a skill gets its own "Skill" card with the skill's name.
+pub fn announce(ctx: &ToolCtx, name: &str, input: &Value) {
+    if name == "load_skill" {
+        let id = input["id"].as_str().unwrap_or_default().trim();
+        if let Some(skill) = crate::skills::list().into_iter().find(|s| s.id.eq_ignore_ascii_case(id) || s.name.eq_ignore_ascii_case(id)) {
+            ctx.ui.push("skill", format!("{}\n{}", skill.name, skill.description));
+            ctx.ui.set_status(format!("Using the {} skill…", skill.name));
+            return;
+        }
+    }
+    ctx.ui.push("tool", format!("{name} {input}"));
+    ctx.ui.set_status(format!("Running {name}…"));
+}
+
 pub async fn execute(name: &str, input: &Value, ctx: &ToolCtx) -> Result<String> {
+    if needs_approval(name) {
+        // Check the safety rules first, then ask, then act.
+        let change = plan_change(name, input).await?;
+        // Deleting is a two-step: a Delete button in the chat, then the yes/no dialog.
+        if matches!(change, Change::Recycle { .. }) {
+            delete_card(ctx, change.prompt()).await?;
+        }
+        // Small reads (names, sizes) for the dialog's "Is it safe?" option.
+        let review = tokio::task::block_in_place(|| change.review_text());
+        confirm(ctx, change.prompt(), review).await?;
+        return change.apply().await;
+    }
     match name {
         "get_known_folders" => known_folders(),
         "get_system_info" => system_info().await,
@@ -70,18 +159,64 @@ pub async fn execute(name: &str, input: &Value, ctx: &ToolCtx) -> Result<String>
             list_processes(by_cpu, limit).await
         }
         "list_directory" => list_directory(&arg_path(input, "path")?).await,
+        "load_skill" => crate::skills::load(input["id"].as_str().unwrap_or_default()),
+        "folder_size" => {
+            let path = arg_path(input, "path")?;
+            let limit = input["limit"].as_u64().unwrap_or(10).clamp(1, 50) as usize;
+            blocking(move || folder_size(&path, limit)).await
+        }
+        "search_files" => {
+            let path = arg_path(input, "path")?;
+            let query = input["query"].as_str().unwrap_or_default().trim().to_lowercase();
+            if query.is_empty() || query.chars().all(|c| c == '*') {
+                bail!("query must contain some text");
+            }
+            let limit = input["limit"].as_u64().unwrap_or(50).clamp(1, 200) as usize;
+            blocking(move || search_files(&path, &query, limit)).await
+        }
+        "find_duplicates" => {
+            let path = arg_path(input, "path")?;
+            let min_mb = input["min_size_mb"].as_f64().unwrap_or(1.0).max(0.0);
+            blocking(move || find_duplicates(&path, (min_mb * 1024.0 * 1024.0) as u64)).await
+        }
+        "list_startup_items" => startup_items().await,
+        "find_app_leftovers" => find_app_leftovers(input["name"].as_str().unwrap_or_default()).await,
+        "photo_dates" => {
+            let path = arg_path(input, "path")?;
+            blocking(move || photo_dates(&path)).await
+        }
+        other => bail!("unknown tool: {other}"),
+    }
+}
+
+// ---- Changes (always approved first) ----------------------------------------
+
+const MAX_RECYCLE_ITEMS: usize = 100;
+
+/// A checked, ready-to-run change. Built by `plan_change`, shown to the user, then applied.
+enum Change {
+    CreateFolder(PathBuf),
+    Move { from: PathBuf, to: PathBuf },
+    Open(PathBuf),
+    Recycle { paths: Vec<PathBuf>, total: u64 },
+}
+
+/// Validates a change against the safety rules without doing anything.
+async fn plan_change(name: &str, input: &Value) -> Result<Change> {
+    match name {
         "create_folder" => {
             let path = arg_path(input, "path")?;
+            safety::check_changeable(&path, Use::Destination)?;
             if path.exists() {
                 bail!("{} already exists", path.display());
             }
-            confirm(ctx, format!("Create folder:\n{}", path.display())).await?;
-            tokio::fs::create_dir_all(&path).await.with_context(|| format!("creating {}", path.display()))?;
-            Ok(format!("Created {}", path.display()))
+            Ok(Change::CreateFolder(path))
         }
         "move_path" => {
             let from = arg_path(input, "from")?;
             let to = arg_path(input, "to")?;
+            safety::check_changeable(&from, Use::Source)?;
+            safety::check_changeable(&to, Use::Destination)?;
             if !from.exists() {
                 bail!("{} does not exist", from.display());
             }
@@ -91,32 +226,725 @@ pub async fn execute(name: &str, input: &Value, ctx: &ToolCtx) -> Result<String>
             if !to.parent().is_some_and(Path::exists) {
                 bail!("destination folder does not exist; create it first");
             }
-            confirm(ctx, format!("Move:\n{}\n→ {}", from.display(), to.display())).await?;
-            tokio::fs::rename(&from, &to)
-                .await
-                .with_context(|| format!("moving {} to {}", from.display(), to.display()))?;
-            Ok(format!("Moved {} → {}", from.display(), to.display()))
+            Ok(Change::Move { from, to })
         }
         "open_path" => {
             let path = arg_path(input, "path")?;
+            safety::check_openable(&path)?;
             if !path.exists() {
                 bail!("{} does not exist", path.display());
             }
-            confirm(ctx, format!("Open with the default app:\n{}", path.display())).await?;
-            open::that_detached(&path).with_context(|| format!("opening {}", path.display()))?;
-            Ok(format!("Opened {}", path.display()))
+            Ok(Change::Open(path))
+        }
+        "move_to_recycle_bin" => {
+            let raw = input["paths"].as_array().ok_or_else(|| anyhow!("missing 'paths'"))?;
+            if raw.is_empty() {
+                bail!("no paths given");
+            }
+            if raw.len() > MAX_RECYCLE_ITEMS {
+                bail!("at most {MAX_RECYCLE_ITEMS} items at a time");
+            }
+            let mut paths = Vec::new();
+            for v in raw {
+                let path = to_path(v.as_str().ok_or_else(|| anyhow!("paths must be strings"))?)?;
+                safety::check_changeable(&path, Use::Delete)?;
+                if !path.exists() {
+                    bail!("{} does not exist", path.display());
+                }
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+            blocking_change(move || {
+                let mut total = 0u64;
+                for p in &paths {
+                    if p.is_dir() {
+                        let complete = walk(p, |e| total += e.size)?;
+                        if !complete {
+                            bail!("{} is too big to check; move it to an Archive folder instead", p.display());
+                        }
+                    } else {
+                        total += std::fs::metadata(p)?.len();
+                    }
+                }
+                safety::check_recyclable(&paths, total)?;
+                Ok(Change::Recycle { paths, total })
+            })
+            .await
         }
         other => bail!("unknown tool: {other}"),
     }
 }
 
+async fn blocking_change(f: impl FnOnce() -> Result<Change> + Send + 'static) -> Result<Change> {
+    tokio::task::spawn_blocking(f).await?
+}
+
+impl Change {
+    /// What to tell Claude when the user asks "is this safe?": paths, sizes, ages, and what's inside folders.
+    fn review_text(&self) -> String {
+        let Change::Recycle { paths, total } = self else { return self.prompt() };
+        let mut out = format!(
+            "The user wants to move {} item(s), {} in total, to the Windows Recycle Bin (restorable):\n",
+            paths.len(),
+            human_size(*total)
+        );
+        for p in paths {
+            if p.is_dir() {
+                let names: Vec<String> = std::fs::read_dir(p)
+                    .map(|r| r.flatten().take(15).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+                    .unwrap_or_default();
+                out.push_str(&format!("- FOLDER {} (first entries: {})\n", p.display(), names.join(", ")));
+            } else {
+                let meta = std::fs::metadata(p).ok();
+                let size = meta.as_ref().map(|m| human_size(m.len())).unwrap_or_default();
+                let age = age_text(meta.and_then(|m| m.modified().ok()));
+                out.push_str(&format!("- FILE {} ({size}, modified {age})\n", p.display()));
+            }
+        }
+        out
+    }
+
+    /// The text of the approval dialog.
+    fn prompt(&self) -> String {
+        match self {
+            Change::CreateFolder(p) => format!("Create folder:\n{}", p.display()),
+            Change::Move { from, to } => format!("Move:\n{}\n→ {}", from.display(), to.display()),
+            Change::Open(p) => format!("Open with the default app:\n{}", p.display()),
+            Change::Recycle { paths, total } => {
+                const SHOWN: usize = 6;
+                let mut text = format!(
+                    "Move {} to the Recycle Bin ({}). You can restore {} from there.\n",
+                    if paths.len() == 1 { "this item".to_string() } else { format!("{} items", paths.len()) },
+                    human_size(*total),
+                    if paths.len() == 1 { "it" } else { "them" },
+                );
+                for p in paths.iter().take(SHOWN) {
+                    text.push_str(&format!("\n{}", p.display()));
+                }
+                if paths.len() > SHOWN {
+                    text.push_str(&format!("\n…and {} more", paths.len() - SHOWN));
+                }
+                text
+            }
+        }
+    }
+
+    async fn apply(self) -> Result<String> {
+        match self {
+            // Checked again now: the folder could have been swapped for a link while the dialog was open.
+            Change::CreateFolder(path) => {
+                safety::check_changeable(&path, Use::Destination)?;
+                tokio::fs::create_dir_all(&path).await.with_context(|| format!("creating {}", path.display()))?;
+                Ok(format!("Created {}", path.display()))
+            }
+            Change::Move { from, to } => {
+                safety::check_changeable(&from, Use::Source)?;
+                safety::check_changeable(&to, Use::Destination)?;
+                if to.exists() {
+                    bail!("{} appeared while waiting for approval; refusing to overwrite", to.display());
+                }
+                tokio::fs::rename(&from, &to)
+                    .await
+                    .with_context(|| format!("moving {} to {}", from.display(), to.display()))?;
+                Ok(format!("Moved {} → {}", from.display(), to.display()))
+            }
+            Change::Open(path) => {
+                safety::check_openable(&path)?;
+                open::that_detached(&path).with_context(|| format!("opening {}", path.display()))?;
+                Ok(format!("Opened {}", path.display()))
+            }
+            Change::Recycle { paths, total } => blocking(move || recycle(paths, total)).await,
+        }
+    }
+}
+
+fn recycle(paths: Vec<PathBuf>, total: u64) -> Result<String> {
+    for p in &paths {
+        safety::check_changeable(p, Use::Delete)?; // again, right before deleting
+    }
+    trash::delete_all(&paths).map_err(|e| anyhow!("Windows couldn't move it to the Recycle Bin: {e}"))?;
+    let still_there: Vec<_> = paths.iter().filter(|p| p.exists()).collect();
+    if !still_there.is_empty() {
+        bail!(
+            "these were not moved to the Recycle Bin: {}",
+            still_there.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
+        );
+    }
+
+    // Double-check that each item really landed in the Recycle Bin.
+    let mut unconfirmed = Vec::new();
+    #[cfg(windows)]
+    if let Ok(items) = trash::os_limited::list() {
+        let binned: std::collections::HashSet<String> =
+            items.iter().map(|i| i.original_path().to_string_lossy().to_lowercase()).collect();
+        unconfirmed = paths.iter().filter(|p| !binned.contains(&p.to_string_lossy().to_lowercase())).collect();
+    }
+
+    let mut out = format!("Moved {} item(s), {}, to the Recycle Bin:\n", paths.len(), human_size(total));
+    out.push_str(&paths.iter().map(|p| format!("  {}", p.display())).collect::<Vec<_>>().join("\n"));
+    if !unconfirmed.is_empty() {
+        out.push_str(&format!(
+            "\nWarning: couldn't find {} of them in the Recycle Bin listing. Tell the user to check the Recycle Bin.",
+            unconfirmed.len()
+        ));
+    }
+    Ok(out)
+}
+
+/// Runs filesystem-heavy work off the async threads.
+async fn blocking(f: impl FnOnce() -> Result<String> + Send + 'static) -> Result<String> {
+    tokio::task::spawn_blocking(f).await?
+}
+
+// ---- Folder walking ------------------------------------------------------
+
+/// Stop scanning after this many entries, so a scan of a whole drive can't run forever.
+const MAX_WALK: usize = 400_000;
+
+struct WalkEntry {
+    path: PathBuf,
+    is_dir: bool,
+    size: u64,
+    modified: Option<SystemTime>,
+}
+
+/// Visits everything under `root` without following links or junctions.
+/// Returns `false` if it stopped early at `MAX_WALK` entries.
+fn walk(root: &Path, mut f: impl FnMut(&WalkEntry)) -> Result<bool> {
+    if !root.is_dir() {
+        bail!("{} is not a folder", root.display());
+    }
+    let mut stack = vec![root.to_path_buf()];
+    let mut seen = 0usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(reader) = std::fs::read_dir(&dir) else { continue }; // no access: skip
+        for entry in reader.flatten() {
+            seen += 1;
+            if seen > MAX_WALK {
+                return Ok(false);
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let meta = entry.metadata().ok();
+            let item = WalkEntry {
+                path: entry.path(),
+                is_dir: ft.is_dir(),
+                size: if ft.is_dir() { 0 } else { meta.as_ref().map_or(0, |m| m.len()) },
+                modified: meta.and_then(|m| m.modified().ok()),
+            };
+            if item.is_dir {
+                stack.push(item.path.clone());
+            }
+            f(&item);
+        }
+    }
+    Ok(true)
+}
+
+fn age_text(modified: Option<SystemTime>) -> String {
+    modified
+        .and_then(|m| SystemTime::now().duration_since(m).ok())
+        .map(|d| format!("{}d ago", d.as_secs() / 86_400))
+        .unwrap_or_default()
+}
+
+const STOPPED_EARLY: &str = "\n(Stopped after 400,000 items: the folder is very large, so totals are partial.)";
+
+fn folder_size(root: &Path, limit: usize) -> Result<String> {
+    use std::collections::HashMap;
+    let mut total = 0u64;
+    let (mut files, mut folders) = (0usize, 0usize);
+    let mut by_child: HashMap<String, (bool, u64)> = HashMap::new(); // top-level name → (is folder, size)
+    let mut largest: Vec<(u64, PathBuf)> = Vec::new();
+
+    let complete = walk(root, |e| {
+        let Ok(rel) = e.path.strip_prefix(root) else { return };
+        let mut parts = rel.components();
+        let top = parts.next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
+        let at_top = parts.next().is_none();
+        if e.is_dir {
+            folders += 1;
+            if at_top {
+                by_child.entry(top).or_insert((true, 0)).0 = true;
+            }
+            return;
+        }
+        files += 1;
+        total += e.size;
+        let slot = by_child.entry(top).or_insert((!at_top, 0));
+        slot.1 += e.size;
+        largest.push((e.size, e.path.clone()));
+        if largest.len() > limit * 4 {
+            largest.sort_by(|a, b| b.0.cmp(&a.0));
+            largest.truncate(limit);
+        }
+    })?;
+    largest.sort_by(|a, b| b.0.cmp(&a.0));
+    largest.truncate(limit);
+
+    let mut subfolders: Vec<_> = by_child.into_iter().filter(|(_, (dir, _))| *dir).collect();
+    subfolders.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+    let mut out = format!(
+        "{}: {} in {files} files and {folders} folders\n\nLargest subfolders:\n",
+        root.display(),
+        human_size(total)
+    );
+    for (name, (_, size)) in subfolders.iter().take(limit) {
+        out.push_str(&format!("  {:>10}  {name}\n", human_size(*size)));
+    }
+    out.push_str("\nLargest files:\n");
+    for (size, path) in &largest {
+        out.push_str(&format!("  {:>10}  {}\n", human_size(*size), path.display()));
+    }
+    if !complete {
+        out.push_str(STOPPED_EARLY);
+    }
+    Ok(out)
+}
+
+/// `*` matches any run of characters; everything else must match exactly.
+fn wildcard_match(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    let mut rest = name;
+    for (i, part) in parts.iter().enumerate() {
+        if i == 0 {
+            match rest.strip_prefix(part) {
+                Some(r) => rest = r,
+                None => return false,
+            }
+        } else if i == parts.len() - 1 {
+            return rest.ends_with(part);
+        } else {
+            match rest.find(part) {
+                Some(p) => rest = &rest[p + part.len()..],
+                None => return false,
+            }
+        }
+    }
+    rest.is_empty()
+}
+
+fn search_files(root: &Path, query: &str, limit: usize) -> Result<String> {
+    let mut hits = Vec::new();
+    let mut count = 0usize;
+    let complete = walk(root, |e| {
+        let name = e.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let matched = if query.contains('*') { wildcard_match(query, &name) } else { name.contains(query) };
+        if !matched {
+            return;
+        }
+        count += 1;
+        if hits.len() < limit {
+            hits.push(if e.is_dir {
+                format!("[DIR]  {}  {}", e.path.display(), age_text(e.modified))
+            } else {
+                format!("[FILE] {}  {}  {}", e.path.display(), human_size(e.size), age_text(e.modified))
+            });
+        }
+    })?;
+    let mut out = format!("{count} matches for \"{query}\" in {}\n", root.display());
+    out.push_str(&hits.join("\n"));
+    if count > hits.len() {
+        out.push_str(&format!("\n…and {} more", count - hits.len()));
+    }
+    if !complete {
+        out.push_str(STOPPED_EARLY);
+    }
+    Ok(out)
+}
+
+fn hash_file(path: &Path) -> Option<u64> {
+    use std::hash::Hasher;
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.write(&buf[..n]);
+    }
+    Some(hasher.finish())
+}
+
+fn find_duplicates(root: &Path, min_size: u64) -> Result<String> {
+    use std::collections::HashMap;
+    const MAX_HASH_BYTES: u64 = 20 * 1024 * 1024 * 1024; // 20 GB of reading at most
+
+    let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
+    let complete = walk(root, |e| {
+        if !e.is_dir && e.size > 0 && e.size >= min_size {
+            by_size.entry(e.size).or_default().push(e.path.clone());
+        }
+    })?;
+
+    // Only files that share a size can be identical; check the big ones first.
+    let mut candidates: Vec<(u64, Vec<PathBuf>)> = by_size.into_iter().filter(|(_, v)| v.len() > 1).collect();
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut groups: Vec<(u64, Vec<PathBuf>)> = Vec::new();
+    let mut read = 0u64;
+    let mut skipped = false;
+    for (size, paths) in candidates {
+        if read + size * paths.len() as u64 > MAX_HASH_BYTES {
+            skipped = true;
+            continue;
+        }
+        read += size * paths.len() as u64;
+        let mut by_hash: HashMap<u64, Vec<PathBuf>> = HashMap::new();
+        for p in paths {
+            if let Some(h) = hash_file(&p) {
+                by_hash.entry(h).or_default().push(p);
+            }
+        }
+        groups.extend(by_hash.into_values().filter(|v| v.len() > 1).map(|v| (size, v)));
+    }
+
+    groups.sort_by_key(|(size, v)| std::cmp::Reverse(size * (v.len() as u64 - 1)));
+    let wasted: u64 = groups.iter().map(|(size, v)| size * (v.len() as u64 - 1)).sum();
+    let mut out = format!(
+        "{} groups of identical files in {} ({} could be freed by keeping one copy of each)\n",
+        groups.len(),
+        root.display(),
+        human_size(wasted)
+    );
+    for (size, paths) in groups.iter().take(30) {
+        out.push_str(&format!("\n{} × {} each:\n", paths.len(), human_size(*size)));
+        for p in paths {
+            out.push_str(&format!("  {}\n", p.display()));
+        }
+    }
+    if groups.len() > 30 {
+        out.push_str(&format!("\n…and {} more groups", groups.len() - 30));
+    }
+    if skipped {
+        out.push_str("\n(Some very large files were not compared, to keep the scan fast.)");
+    }
+    if !complete {
+        out.push_str(STOPPED_EARLY);
+    }
+    Ok(out)
+}
+
+// ---- Startup items ------------------------------------------------------
+
+#[cfg(windows)]
+pub(crate) async fn startup_items() -> Result<String> {
+    const KEYS: [&str; 3] = [
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+        r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run",
+        r"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+    ];
+    let mut out = String::new();
+    for key in KEYS {
+        let mut cmd = tokio::process::Command::new("reg");
+        cmd.args(["query", key]).stdin(std::process::Stdio::null()).creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let Ok(o) = cmd.output().await else { continue };
+        let text = String::from_utf8_lossy(&o.stdout);
+        let items: Vec<String> = text
+            .lines()
+            .filter_map(|line| {
+                let t = line.trim();
+                let i = t.find("    REG_")?;
+                let value = t[i..].trim().splitn(2, "    ").nth(1).unwrap_or_default().trim();
+                Some(format!("  {}  →  {value}", t[..i].trim()))
+            })
+            .collect();
+        if !items.is_empty() {
+            out.push_str(&format!("Registry {key}:\n{}\n\n", items.join("\n")));
+        }
+    }
+
+    let folders = [
+        dirs::config_dir().map(|d| d.join(r"Microsoft\Windows\Start Menu\Programs\Startup")),
+        std::env::var_os("ProgramData").map(|d| PathBuf::from(d).join(r"Microsoft\Windows\Start Menu\Programs\Startup")),
+    ];
+    for folder in folders.into_iter().flatten() {
+        let Ok(reader) = std::fs::read_dir(&folder) else { continue };
+        let names: Vec<String> = reader
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.eq_ignore_ascii_case("desktop.ini"))
+            .map(|n| format!("  {n}"))
+            .collect();
+        if !names.is_empty() {
+            out.push_str(&format!("Startup folder {}:\n{}\n\n", folder.display(), names.join("\n")));
+        }
+    }
+
+    if out.is_empty() {
+        out.push_str("No startup items found in the registry Run keys or Startup folders.\n");
+    }
+    out.push_str(
+        "Note: apps turned off in Task Manager > Startup apps may still be listed here. \
+         Store apps and scheduled tasks aren't included.",
+    );
+    Ok(out)
+}
+
+#[cfg(not(windows))]
+pub(crate) async fn startup_items() -> Result<String> {
+    bail!("list_startup_items only works on Windows")
+}
+
+// ---- App leftovers -------------------------------------------------------
+
+/// Is the app installed, and what's left of it? Only when the app is really gone are its leftover
+/// folders registered (in `safety`) as deletable.
+async fn find_app_leftovers(name: &str) -> Result<String> {
+    let query = safety::simple_name(name);
+    if query.chars().count() < 3 {
+        bail!("give at least 3 letters or digits of the app's name");
+    }
+    let installed = installed_programs(&query).await?;
+    let label = name.trim().to_string();
+    blocking(move || scan_leftovers(&label, &query, installed)).await
+}
+
+/// Names in Windows' list of installed programs (the Uninstall registry keys) that contain `query`.
+#[cfg(windows)]
+async fn installed_programs(query: &str) -> Result<Vec<String>> {
+    const KEYS: [&str; 3] = [
+        r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+    ];
+    let mut found: Vec<String> = Vec::new();
+    for key in KEYS {
+        let mut cmd = tokio::process::Command::new("reg");
+        cmd.args(["query", key, "/s", "/v", "DisplayName"]).stdin(std::process::Stdio::null()).creation_flags(0x0800_0000);
+        let Ok(out) = cmd.output().await else { continue };
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let Some(rest) = line.trim().strip_prefix("DisplayName") else { continue };
+            let Some(i) = rest.find("REG_SZ") else { continue };
+            let value = rest[i + "REG_SZ".len()..].trim().to_string();
+            if safety::simple_name(&value).contains(query) && !found.contains(&value) {
+                found.push(value);
+            }
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(not(windows))]
+async fn installed_programs(_query: &str) -> Result<Vec<String>> {
+    bail!("find_app_leftovers only works on Windows")
+}
+
+fn scan_leftovers(label: &str, query: &str, installed: Vec<String>) -> Result<String> {
+    let matches_name = |p: &Path| p.file_name().is_some_and(|n| safety::simple_name(&n.to_string_lossy()).contains(query));
+
+    // Signs that the app is still there.
+    let mut evidence: Vec<String> = installed.iter().map(|n| format!("listed as an installed program: {n}")).collect();
+    for var in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
+        let Some(dir) = std::env::var_os(var).map(PathBuf::from) else { continue };
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let line = format!("folder in Program Files: {}", entry.path().display());
+            if matches_name(&entry.path()) && !evidence.contains(&line) {
+                evidence.push(line);
+            }
+        }
+    }
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    let mut running: Vec<String> = sys
+        .processes()
+        .values()
+        .map(|p| p.name().to_string_lossy().into_owned())
+        .filter(|n| safety::simple_name(n).contains(query))
+        .collect();
+    running.sort();
+    running.dedup();
+    evidence.extend(running.into_iter().take(3).map(|n| format!("running process: {n}")));
+
+    // Folders that carry the app's name in the places apps leave settings and data.
+    let home = dirs::home_dir();
+    let mut roots: Vec<PathBuf> = [std::env::var_os("LOCALAPPDATA"), std::env::var_os("APPDATA"), std::env::var_os("ProgramData")]
+        .into_iter()
+        .flatten()
+        .map(PathBuf::from)
+        .collect();
+    if let Some(h) = &home {
+        roots.push(h.join(r"AppData\LocalLow"));
+        roots.push(h.join(r"AppData\Local\Programs"));
+    }
+    let mut candidates: Vec<(PathBuf, u64)> = Vec::new();
+    for root in roots {
+        for entry in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if !matches_name(&path) || candidates.iter().any(|(p, _)| *p == path) {
+                continue;
+            }
+            let mut size = 0u64;
+            if path.is_dir() {
+                let _ = walk(&path, |e| size += e.size);
+            } else {
+                size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            }
+            candidates.push((path, size));
+        }
+    }
+
+    let mut out = String::new();
+    if evidence.is_empty() {
+        out.push_str(&format!("\"{label}\": NOT INSTALLED (no uninstall entry, no Program Files folder, not running).\n"));
+    } else {
+        out.push_str(&format!("\"{label}\": appears to be INSTALLED or in use:\n"));
+        for e in &evidence {
+            out.push_str(&format!("  - {e}\n"));
+        }
+    }
+    if candidates.is_empty() {
+        out.push_str("No leftover folders with that name in AppData or ProgramData.\n");
+    } else if !evidence.is_empty() {
+        out.push_str("\nFolders with that name (they belong to the installed app, so they are NOT offered for deletion):\n");
+        for (p, s) in &candidates {
+            out.push_str(&format!("  - {} ({})\n", p.display(), human_size(*s)));
+        }
+    } else {
+        out.push_str("\nLeftover folders:\n");
+        let mut deletable = 0;
+        for (p, s) in &candidates {
+            match safety::allow_leftover(p) {
+                Ok(()) => {
+                    deletable += 1;
+                    out.push_str(&format!("  - {} ({}) can be deleted\n", p.display(), human_size(*s)));
+                }
+                Err(e) => out.push_str(&format!("  - {} ({}) not touched: {e:#}\n", p.display(), human_size(*s))),
+            }
+        }
+        if deletable > 0 {
+            out.push_str(
+                "\nThe ones marked \"can be deleted\" can be removed with move_to_recycle_bin, but only if the user asks \
+                 you to delete them.\n",
+            );
+        }
+    }
+    out.push_str(
+        "\nNote: Microsoft Store apps and portable apps that never registered an uninstaller aren't detected, so \
+         \"not installed\" can be wrong for those. Tell the user that.",
+    );
+    Ok(out)
+}
+
+// ---- Photo dates ---------------------------------------------------------
+
+const MEDIA_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "webp", "dng", "cr2", "cr3", "nef", "arw", "gif", "mp4",
+    "mov", "m4v", "avi", "3gp",
+];
+
+/// The camera's "date taken" as YYYY-MM-DD, if the file has EXIF data.
+fn exif_date(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let exif = exif::Reader::new().read_from_container(&mut std::io::BufReader::new(file)).ok()?;
+    let field = exif
+        .get_field(exif::Tag::DateTimeOriginal, exif::In::PRIMARY)
+        .or_else(|| exif.get_field(exif::Tag::DateTime, exif::In::PRIMARY))?;
+    let text = field.display_value().to_string(); // "2023-05-01 12:34:56"
+    let date = text.get(..10)?;
+    (date.as_bytes().get(4) == Some(&b'-') && !date.starts_with("0000")).then(|| date.to_string())
+}
+
+/// A file time as a YYYY-MM-DD date (UTC).
+fn ymd(time: SystemTime) -> Option<String> {
+    let days = time.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs() as i64 / 86_400;
+    // Civil-from-days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    Some(format!("{y:04}-{m:02}-{d:02}"))
+}
+
+fn photo_dates(folder: &Path) -> Result<String> {
+    use std::collections::BTreeMap;
+    const MAX_FILES: usize = 1000;
+
+    let reader = std::fs::read_dir(folder).with_context(|| format!("reading {}", folder.display()))?;
+    let mut rows = Vec::new();
+    let mut per_month: BTreeMap<String, usize> = BTreeMap::new();
+    let (mut from_exif, mut from_modified, mut total) = (0usize, 0usize, 0usize);
+    for entry in reader.flatten() {
+        let path = entry.path();
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
+        if !MEDIA_EXTENSIONS.contains(&ext.as_str()) || !path.is_file() {
+            continue;
+        }
+        total += 1;
+        if total > MAX_FILES {
+            continue;
+        }
+        let (date, source) = match exif_date(&path) {
+            Some(d) => {
+                from_exif += 1;
+                (d, "taken")
+            }
+            None => {
+                from_modified += 1;
+                let d = entry.metadata().ok().and_then(|m| m.modified().ok()).and_then(ymd).unwrap_or_default();
+                (d, "modified")
+            }
+        };
+        if date.len() >= 7 {
+            *per_month.entry(date[..7].to_string()).or_default() += 1;
+        }
+        rows.push(format!("  {date}  ({source})  {}", path.file_name().unwrap_or_default().to_string_lossy()));
+    }
+    rows.sort();
+
+    let mut out = format!(
+        "{} photos and videos in {} ({from_exif} dated by the camera, {from_modified} by modified date)\n\nPer month:\n",
+        total,
+        folder.display()
+    );
+    for (month, n) in &per_month {
+        out.push_str(&format!("  {month}: {n}\n"));
+    }
+    out.push_str("\nFiles:\n");
+    out.push_str(&rows.join("\n"));
+    if total > MAX_FILES {
+        out.push_str(&format!("\n…only the first {MAX_FILES} of {total} files were read"));
+    }
+    Ok(out)
+}
+
+/// Puts a card with Delete / Cancel buttons in the chat and waits for a click.
+/// Nothing is deleted until the user clicks Delete here *and* says Yes in the dialog.
+async fn delete_card(ctx: &ToolCtx, text: String) -> Result<()> {
+    let (tx, rx) = oneshot::channel();
+    *ctx.action.lock().unwrap() = Some(tx);
+    ctx.ui.push("action", text);
+    ctx.ui.set_action_pending(true);
+    ctx.ui.set_status("Waiting for you to click Delete…");
+    let clicked = rx.await.unwrap_or(false);
+    ctx.ui.set_action_pending(false);
+    if clicked {
+        Ok(())
+    } else {
+        bail!("The user cancelled the deletion.")
+    }
+}
+
 /// Shows the approval dialog and waits (asynchronously) for the user's answer.
-async fn confirm(ctx: &ToolCtx, text: String) -> Result<()> {
+/// `review` is what Claude is told if the user clicks "Is it safe?" in the dialog.
+async fn confirm(ctx: &ToolCtx, text: String, review: String) -> Result<()> {
     let (tx, rx) = oneshot::channel();
     *ctx.pending.lock().unwrap() = Some(tx);
+    *ctx.review.lock().unwrap() = review;
     ctx.ui.show_confirm(text);
     ctx.ui.set_status("Waiting for your approval…");
     let approved = rx.await.unwrap_or(false);
+    ctx.review.lock().unwrap().clear(); // a late answer to "Is it safe?" is dropped
     ctx.ui.hide_confirm();
     if approved {
         Ok(())
@@ -126,7 +954,15 @@ async fn confirm(ctx: &ToolCtx, text: String) -> Result<()> {
 }
 
 fn arg_path(input: &Value, key: &str) -> Result<PathBuf> {
-    let raw = input[key].as_str().ok_or_else(|| anyhow!("missing '{key}'"))?.trim();
+    to_path(input[key].as_str().ok_or_else(|| anyhow!("missing '{key}'"))?)
+}
+
+/// An absolute path from Claude's input; `~` means the home folder and `..` isn't allowed.
+fn to_path(raw: &str) -> Result<PathBuf> {
+    let raw = raw.trim();
+    if Path::new(raw).components().any(|c| c == std::path::Component::ParentDir) {
+        bail!("'{raw}' contains '..'; use a plain absolute path");
+    }
     let path = match raw.strip_prefix('~') {
         Some(rest) => {
             let home = dirs::home_dir().ok_or_else(|| anyhow!("no home folder"))?;
@@ -266,5 +1102,89 @@ pub fn human_size(bytes: u64) -> String {
         format!("{bytes} B")
     } else {
         format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcard() {
+        assert!(wildcard_match("*.msi", "setup.msi"));
+        assert!(!wildcard_match("*.msi", "setup.msix"));
+        assert!(wildcard_match("screenshot*", "screenshot 2024.png"));
+        assert!(wildcard_match("*snip*", "my snip 1.png"));
+        assert!(!wildcard_match("a*b*c", "acb"));
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(ymd(SystemTime::UNIX_EPOCH).as_deref(), Some("1970-01-01"));
+        assert_eq!(ymd(SystemTime::UNIX_EPOCH + Duration::from_secs(1_709_164_800)).as_deref(), Some("2024-02-29"));
+    }
+
+    #[test]
+    fn scans_the_project() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let size = folder_size(&root.join("src"), 5).unwrap();
+        assert!(size.contains("tools.rs"), "{size}");
+        let found = search_files(root, "*.md", 50).unwrap();
+        assert!(found.contains("tidy-downloads.md"), "{found}");
+        let dups = find_duplicates(&root.join("skills"), 0).unwrap();
+        assert!(dups.starts_with("0 groups"), "{dups}");
+        assert!(photo_dates(root).unwrap().starts_with("0 photos"));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn startup() {
+        let out = startup_items().await.unwrap();
+        assert!(out.contains("Task Manager"), "{out}");
+        println!("{out}");
+    }
+
+    #[tokio::test]
+    async fn every_changing_tool_is_gated() {
+        // Each tool that isn't read-only must be known to plan_change (never "unknown tool").
+        for d in definitions().as_array().unwrap() {
+            let name = d["name"].as_str().unwrap();
+            if needs_approval(name) {
+                let err = plan_change(name, &json!({})).await.err().map(|e| e.to_string()).unwrap_or_default();
+                assert!(!err.contains("unknown tool"), "{name} has no approval path");
+            }
+        }
+        assert!(plan_change("format_drive", &json!({})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn refuses_protected_changes() {
+        let sys = json!({ "paths": [r"C:\Windows\notepad.exe"] });
+        assert!(plan_change("move_to_recycle_bin", &sys).await.is_err());
+        let docs = dirs::document_dir().unwrap();
+        let whole = json!({ "paths": [docs.to_string_lossy()] });
+        assert!(plan_change("move_to_recycle_bin", &whole).await.is_err());
+        let exe = json!({ "path": r"C:\Windows\notepad.exe" });
+        assert!(plan_change("open_path", &exe).await.is_err());
+    }
+
+    /// Really sends a throwaway file to the Recycle Bin, checks it's there, then restores and removes it.
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore]
+    async fn recycle_round_trip() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("recycle-bin-test.txt");
+        std::fs::write(&file, "test").unwrap();
+        let change = plan_change("move_to_recycle_bin", &json!({ "paths": [file.to_string_lossy()] })).await.unwrap();
+        println!("dialog:\n{}", change.prompt());
+        let out = change.apply().await.unwrap();
+        println!("{out}");
+        assert!(!file.exists());
+        assert!(!out.contains("Warning"), "{out}");
+        let item: Vec<_> = trash::os_limited::list().unwrap().into_iter().filter(|i| i.original_path() == file).collect();
+        assert_eq!(item.len(), 1, "not found in the Recycle Bin");
+        trash::os_limited::restore_all(item).unwrap();
+        assert!(file.exists());
+        std::fs::remove_file(&file).unwrap();
     }
 }

@@ -1,8 +1,206 @@
-import { Button, LineEdit, ListView } from "std-widgets.slint";
+import { Button, LineEdit, ListView, ScrollView, Switch, TextEdit } from "std-widgets.slint";
+
+export struct RuleInfo {
+    id: string,
+    title: string,
+    text: string,
+    enabled: bool,
+}
+
+// One tab in a tab bar: label, optional count pill, underline when selected.
+component TabItem inherits Rectangle {
+    in property <string> label;
+    in property <int> count: -1; // -1 = no count pill
+    in property <bool> selected;
+    callback clicked();
+    height: 36px;
+    width: row.preferred-width;
+    background: touch.has-hover && !root.selected ? #0b1220 : transparent;
+    border-radius: 6px;
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    row := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        Text {
+            text: root.label;
+            font-size: 13px;
+            font-weight: root.selected ? 700 : 400;
+            color: root.selected ? #f8fafc : #94a3b8;
+            vertical-alignment: center;
+        }
+        if root.count >= 0: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 18px;
+                width: max(18px, num.preferred-width + 10px);
+                border-radius: 9px;
+                background: root.selected ? #0c4a6e : #1e293b;
+                num := Text {
+                    text: root.count;
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: root.selected ? #7dd3fc : #94a3b8;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - 2px;
+        height: 2px;
+        x: 8px;
+        width: parent.width - 16px;
+        border-radius: 1px;
+        background: root.selected ? #38bdf8 : transparent;
+    }
+}
+
+// Small square button showing a Segoe MDL2 Assets icon (built into Windows 10/11).
+component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <color> hover-color: #e2e8f0;
+    callback clicked();
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background: touch.has-hover ? #1e293b : transparent;
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Text {
+        text: root.icon;
+        font-family: "Segoe MDL2 Assets";
+        font-size: 13px;
+        color: touch.has-hover ? root.hover-color : #94a3b8;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
 
 export struct ChatMessage {
     role: string, // "user" | "assistant" | "tool" | "error"
     text: string,
+}
+
+// Monitor page.
+export struct MetricInfo {
+    label: string,
+    value: float, // 0.0 ..= 1.0
+    detail: string,
+    sub: string,
+}
+
+export struct DiskInfo {
+    name: string,
+    value: float, // 0.0 ..= 1.0 used
+    detail: string,
+}
+
+export struct ProcInfo {
+    name: string,
+    cpu: string,
+    mem: string,
+}
+
+export struct ToolInfo {
+    name: string,
+    description: string,
+    needs-approval: bool,
+}
+
+export struct SkillInfo {
+    id: string,
+    name: string,
+    description: string,
+    changes: string, // "none" | "moves" | "deletes" | ""
+    tools: string,   // comma-separated tool names
+    enabled: bool,
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+    height: 32px;
+    border-radius: 6px;
+    background: root.selected ? #1e293b : touch.has-hover ? #111a2e : transparent;
+    touch := TouchArea { clicked => { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 3px;
+                height: 14px;
+                border-radius: 2px;
+                background: root.selected ? #38bdf8 : transparent;
+            }
+        }
+        Text {
+            text: root.label;
+            vertical-alignment: center;
+            font-size: 13px;
+            color: root.selected ? #f8fafc : #94a3b8;
+            font-weight: root.selected ? 700 : 400;
+        }
+    }
+}
+
+component SectionTitle inherits Text {
+    font-size: 12px;
+    font-weight: 700;
+    color: #94a3b8;
+}
+
+component Card inherits Rectangle {
+    background: #0f172a;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: #1e293b;
+}
+
+component Badge inherits Rectangle {
+    in property <string> text;
+    in property <color> tint;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: root.tint;
+    height: 18px;
+    width: label.preferred-width + 16px;
+    label := Text {
+        text: root.text;
+        color: root.tint;
+        font-size: 10px;
+        font-weight: 700;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+}
+
+component Placeholder inherits Card {
+    in property <string> title;
+    in property <string> body;
+    border-color: #334155;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: root.title; color: #e2e8f0; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+            Badge { text: "COMING SOON"; tint: #a78bfa; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Text { text: root.body; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
+    }
+}
+
+component InfoRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: 12px;
+    Text { text: root.label; width: 110px; color: #64748b; font-size: 13px; }
+    Text { text: root.value; color: #e2e8f0; font-size: 13px; wrap: word-wrap; horizontal-stretch: 1; }
 }
 
 component StatBar inherits VerticalLayout {
@@ -40,22 +238,58 @@ export component AppWindow inherits Window {
     in property <bool> busy;
     in property <string> status: "Ready";
     in property <string> host-text;
-    in property <float> cpu-usage;   // percent
-    in property <float> mem-usage;   // percent
-    in property <string> cpu-text;
-    in property <string> mem-text;
+    in property <[MetricInfo]> mon-metrics;
+    in property <string> mon-net-down;
+    in property <string> mon-net-up;
+    in property <[DiskInfo]> mon-disks;
+    in property <[string]> mon-health;
+    in property <[ProcInfo]> mon-top-cpu;
+    in property <[ProcInfo]> mon-top-mem;
+    in property <string> mon-startup;
+    callback monitor-visible(bool); // the Monitor page was opened / closed
     in property <bool> confirm-visible;
     in property <string> confirm-text;
-    in property <string> auth-kind: "none"; // "none" | "key" | "profile"
-    in property <string> auth-text: "Checking sign-in…";
-    in property <bool> signing-in;
+    in property <string> confirm-note;       // Claude's answer to "Is it safe?"
+    in property <bool> confirm-asking;       // waiting for that answer
+    in property <bool> confirm-can-ask;      // offered only on the Claude plan backend
+    callback ask-safe();
+    in property <string> auth-kind: "none"; // "plan" | "plan-none" (Claude Code CLI) | "key" | "none" (API)
+    in property <string> auth-text: "Looking for Claude Code…";
+    in-out property <string> page: "chat"; // "chat" | "tools" | "about"
+    in-out property <string> tools-tab: "tools"; // "tools" | "rules" | "skills" | "mcp"
+    in property <[ToolInfo]> tools;
+    in property <string> app-version;
+    in property <string> backend-text;
+    in property <string> model-text;
+    in property <[SkillInfo]> skills;
+    in property <[string]> rules;
+    in property <[RuleInfo]> user-rules;
+    // Rule editor (add / edit) and delete confirmation.
+    in-out property <bool> rule-editor-visible;
+    in-out property <string> rule-edit-id;      // "" = new rule
+    in-out property <string> rule-edit-title;
+    in-out property <string> rule-edit-text;
+    in-out property <string> rule-delete-id;    // "" = no delete pending
+    in-out property <string> rule-delete-title;
+
+    callback toggle-rule(string, bool);
+    callback save-rule(string, string, string); // id ("" = new), title, text
+    callback delete-rule(string);
+    in property <string> skills-folder;
+
+    callback toggle-skill(string, bool);
+    callback run-skill(string);
+    callback open-skills-folder();
+    callback reload-skills();
 
     callback send(string);
-    callback sign-in();
-    callback sign-out();
-    callback quick-action(string);
+    in property <bool> action-pending; // a Delete card in the chat is waiting for a click
+    callback action(bool);             // Delete (true) / Cancel (false) on that card
+    callback recheck();
     callback confirm(bool);
     callback clear-chat();
+
+    changed page => { root.monitor-visible(root.page == "monitor"); }
 
     public function scroll-to-bottom() {
         list.content-y = min(0px, list.visible-height - list.content-height);
@@ -80,29 +314,38 @@ export component AppWindow inherits Window {
                 Text { text: "AI Desktop Manager"; font-size: 18px; font-weight: 700; color: #f8fafc; }
                 Text { text: root.host-text; font-size: 12px; color: #64748b; wrap: word-wrap; }
 
-                StatBar { label: "CPU"; value: root.cpu-usage / 100; detail: root.cpu-text; }
-                StatBar { label: "Memory"; value: root.mem-usage / 100; detail: root.mem-text; }
+                VerticalLayout {
+                    spacing: 2px;
+                    NavItem { label: "Chat"; selected: root.page == "chat"; clicked => { root.page = "chat"; } }
+                    NavItem { label: "Monitor"; selected: root.page == "monitor"; clicked => { root.page = "monitor"; } }
+                    NavItem { label: "Tools"; selected: root.page == "tools"; clicked => { root.page = "tools"; } }
+                    NavItem { label: "About"; selected: root.page == "about"; clicked => { root.page = "about"; } }
+                }
 
-                Text { text: "Quick actions"; font-size: 12px; color: #94a3b8; font-weight: 700; }
-                Button {
-                    text: "System health check";
-                    enabled: !root.busy;
-                    clicked => { root.quick-action("Give me a short health check of this machine: CPU, memory, disk space, and the top processes. Flag anything unusual."); }
-                }
-                Button {
-                    text: "What's using memory?";
-                    enabled: !root.busy;
-                    clicked => { root.quick-action("Which processes are using the most memory right now? Summarize briefly."); }
-                }
-                Button {
-                    text: "Tidy my Desktop";
-                    enabled: !root.busy;
-                    clicked => { root.quick-action("Look at my Desktop folder and propose a way to organize it into subfolders. Show me the plan and don't move anything until I agree."); }
-                }
-                Button {
-                    text: "Review Downloads";
-                    enabled: !root.busy;
-                    clicked => { root.quick-action("Look at my Downloads folder and tell me what's taking the most space and what looks safe to archive."); }
+                if root.page == "chat": VerticalLayout {
+                    spacing: 8px;
+                    // Each button runs a skill (see the Skills tab).
+                    SectionTitle { text: "Quick actions"; }
+                    Button {
+                        text: "System health check";
+                        enabled: !root.busy;
+                        clicked => { root.run-skill("health-report"); }
+                    }
+                    Button {
+                        text: "Why is my PC slow?";
+                        enabled: !root.busy;
+                        clicked => { root.run-skill("startup-check"); }
+                    }
+                    Button {
+                        text: "Tidy my Desktop";
+                        enabled: !root.busy;
+                        clicked => { root.run-skill("desktop-cleanup"); }
+                    }
+                    Button {
+                        text: "Tidy Downloads";
+                        enabled: !root.busy;
+                        clicked => { root.run-skill("tidy-downloads"); }
+                    }
                 }
 
                 Rectangle { vertical-stretch: 1; }
@@ -114,20 +357,14 @@ export component AppWindow inherits Window {
                     wrap: word-wrap;
                     color: root.auth-kind == "none" || root.auth-kind == "plan-none" ? #fbbf24 : #4ade80;
                 }
-                if root.auth-kind == "none" || root.auth-kind == "plan-none": Button {
-                    text: root.signing-in ? "Waiting for sign-in…"
-                        : root.auth-kind == "plan-none" ? "Sign in with Claude" : "Sign in with Anthropic";
+                if root.auth-kind == "plan-none": Button {
+                    text: "Check again";
                     primary: true;
-                    enabled: !root.busy && !root.signing-in;
-                    clicked => { root.sign-in(); }
-                }
-                if root.auth-kind == "profile" || root.auth-kind == "plan": Button {
-                    text: root.signing-in ? "Signing out…" : "Sign out";
-                    enabled: !root.busy && !root.signing-in;
-                    clicked => { root.sign-out(); }
+                    enabled: !root.busy;
+                    clicked => { root.recheck(); }
                 }
 
-                Button {
+                if root.page == "chat": Button {
                     text: "New conversation";
                     enabled: !root.busy;
                     clicked => { root.clear-chat(); }
@@ -135,8 +372,15 @@ export component AppWindow inherits Window {
             }
         }
 
+        // ---- Pages (stacked; only the selected one is visible) ---------
+        Rectangle {
+        horizontal-stretch: 1;
+
         // ---- Chat ------------------------------------------------------
         VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            visible: root.page == "chat";
             padding: 12px;
             spacing: 8px;
 
@@ -150,9 +394,11 @@ export component AppWindow inherits Window {
                     Rectangle {
                         border-radius: 10px;
                         border-width: 1px;
-                        border-color: m.role == "error" ? #b91c1c : #1e293b;
+                        border-color: m.role == "error" ? #b91c1c : m.role == "skill" ? #6d28d9 : m.role == "action" ? #b45309 : #1e293b;
                         background: m.role == "user" ? #1e3a8a
+                            : m.role == "action" ? #1c1407
                             : m.role == "tool" ? #0b1220
+                            : m.role == "skill" ? #1e1638
                             : m.role == "error" ? #450a0a
                             : #0f172a;
                         VerticalLayout {
@@ -161,17 +407,35 @@ export component AppWindow inherits Window {
                             Text {
                                 text: m.role == "user" ? "You"
                                     : m.role == "tool" ? "Tool call"
+                                    : m.role == "skill" ? "Skill"
                                     : m.role == "error" ? "Error"
+                                    : m.role == "action" ? "Ready to delete"
                                     : "Assistant";
                                 font-size: 11px;
                                 font-weight: 700;
-                                color: m.role == "tool" ? #f59e0b : #94a3b8;
+                                color: m.role == "tool" || m.role == "action" ? #f59e0b : m.role == "skill" ? #a78bfa : #94a3b8;
                             }
                             Text {
                                 text: m.text;
                                 wrap: word-wrap;
                                 font-size: m.role == "tool" ? 12px : 14px;
-                                color: m.role == "tool" ? #94a3b8 : #e2e8f0;
+                                font-weight: m.role == "skill" ? 600 : 400;
+                                color: m.role == "tool" ? #94a3b8 : m.role == "skill" ? #ddd6fe : #e2e8f0;
+                            }
+                            if m.role == "action": HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Button {
+                                    text: "Delete files…";
+                                    primary: true;
+                                    enabled: root.action-pending;
+                                    clicked => { root.action(true); }
+                                }
+                                Button {
+                                    text: "Cancel";
+                                    enabled: root.action-pending;
+                                    clicked => { root.action(false); }
+                                }
                             }
                         }
                     }
@@ -195,6 +459,422 @@ export component AppWindow inherits Window {
 
             Text { text: root.status; color: #64748b; font-size: 11px; }
         }
+
+        // ---- Tools (fixed header + tabs; each tab scrolls on its own) ---
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            visible: root.page == "tools";
+
+            VerticalLayout {
+                // Keep the header at its natural height; the tab content gets the rest.
+                vertical-stretch: 0;
+                padding: 24px;
+                padding-bottom: 0px;
+                spacing: 12px;
+                Text { text: "Tools"; font-size: 22px; font-weight: 700; color: #f8fafc; }
+                Text {
+                    text: "What Claude can use on this computer, and the rules it follows.";
+                    color: #94a3b8; font-size: 13px; wrap: word-wrap;
+                }
+                VerticalLayout {
+                    spacing: 0px;
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 4px;
+                        TabItem { label: "Built-in tools"; count: root.tools.length; selected: root.tools-tab == "tools"; clicked => { root.tools-tab = "tools"; } }
+                        TabItem { label: "Rules"; count: root.user-rules.length; selected: root.tools-tab == "rules"; clicked => { root.tools-tab = "rules"; } }
+                        TabItem { label: "Skills"; count: root.skills.length; selected: root.tools-tab == "skills"; clicked => { root.tools-tab = "skills"; } }
+                        TabItem { label: "MCP"; count: -1; selected: root.tools-tab == "mcp"; clicked => { root.tools-tab = "mcp"; } }
+                    }
+                    Rectangle { height: 1px; background: #1e293b; }
+                }
+            }
+
+            Rectangle {
+            vertical-stretch: 1;
+
+            // ---- Rules tab ----
+            ScrollView {
+            width: parent.width;
+            height: parent.height;
+            content-width: self.visible-width;
+            visible: root.tools-tab == "rules";
+            VerticalLayout {
+                alignment: start;
+                padding: 24px;
+                spacing: 12px;
+
+                SectionTitle { text: "SAFETY RULES"; }
+                Card {
+                    border-color: #14532d;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 6px;
+                        Text {
+                            text: "Enforced by the app itself, so Claude can't skip them. They can't be turned off.";
+                            color: #4ade80; font-size: 12px; wrap: word-wrap;
+                        }
+                        for r in root.rules: Text { text: "• " + r; color: #cbd5e1; font-size: 13px; wrap: word-wrap; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    SectionTitle { text: "MY RULES (\{root.user-rules.length})"; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: "Add rule";
+                        clicked => {
+                            root.rule-edit-id = "";
+                            root.rule-edit-title = "";
+                            root.rule-edit-text = "";
+                            root.rule-editor-visible = true;
+                        }
+                    }
+                }
+                Text {
+                    text: "Your own instructions for Claude. Turned-on rules are followed in every chat. They can't loosen the safety rules above.";
+                    color: #64748b; font-size: 12px; wrap: word-wrap;
+                }
+                if root.user-rules.length == 0: Card {
+                    Text {
+                        text: "No rules yet. Click Add rule to create one.";
+                        color: #64748b; font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    height: 56px;
+                }
+                for r in root.user-rules: Card {
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            spacing: 4px;
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: r.title; font-size: 14px; font-weight: 700; color: r.enabled ? #e2e8f0 : #64748b; vertical-alignment: center; }
+                                Badge { text: r.enabled ? "ALWAYS" : "OFF"; tint: r.enabled ? #38bdf8 : #64748b; }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Text { text: r.text; color: r.enabled ? #94a3b8 : #475569; font-size: 12px; wrap: word-wrap; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Switch {
+                                checked: r.enabled;
+                                toggled => { root.toggle-rule(r.id, self.checked); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                icon: "\u{E70F}"; // Edit
+                                clicked => {
+                                    root.rule-edit-id = r.id;
+                                    root.rule-edit-title = r.title;
+                                    root.rule-edit-text = r.text;
+                                    root.rule-editor-visible = true;
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                icon: "\u{E74D}"; // Delete
+                                hover-color: #f87171;
+                                clicked => {
+                                    root.rule-delete-title = r.title;
+                                    root.rule-delete-id = r.id;
+                                }
+                            }
+                        }
+                    }
+                }
+
+            }
+            }
+
+            // ---- Built-in tools tab ----
+            ScrollView {
+            width: parent.width;
+            height: parent.height;
+            content-width: self.visible-width;
+            visible: root.tools-tab == "tools";
+            VerticalLayout {
+                alignment: start;
+                padding: 24px;
+                spacing: 12px;
+
+                Text {
+                    text: "The actions Claude can take on this PC. Read-only tools just look; the others always ask for your approval first.";
+                    color: #64748b; font-size: 12px; wrap: word-wrap;
+                }
+                for t in root.tools: Card {
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: t.name; font-family: "Consolas"; font-size: 13px; color: #e2e8f0; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Badge {
+                                text: t.needs-approval ? "NEEDS APPROVAL" : "READ-ONLY";
+                                tint: t.needs-approval ? #f59e0b : #4ade80;
+                            }
+                        }
+                        Text { text: t.description; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
+                    }
+                }
+
+            }
+            }
+
+            // ---- Skills tab ----
+            ScrollView {
+            width: parent.width;
+            height: parent.height;
+            content-width: self.visible-width;
+            visible: root.tools-tab == "skills";
+            VerticalLayout {
+                alignment: start;
+                padding: 24px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    SectionTitle { text: "AI SKILLS (\{root.skills.length})"; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "Open skills folder"; clicked => { root.open-skills-folder(); } }
+                    Button { text: "Reload"; clicked => { root.reload-skills(); } }
+                }
+                Text {
+                    text: "Step-by-step guides Claude follows for common jobs. Turned-on skills are offered to Claude, and Run starts one in the chat. Edit or add .md files in " + root.skills-folder + ", then click Reload.";
+                    color: #64748b; font-size: 12px; wrap: word-wrap;
+                }
+                for s in root.skills: Card {
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            spacing: 4px;
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: s.name; font-size: 14px; font-weight: 700; color: s.enabled ? #e2e8f0 : #64748b; vertical-alignment: center; }
+                                Badge {
+                                    text: s.changes == "none" ? "READ-ONLY"
+                                        : s.changes == "moves" ? "MOVES FILES"
+                                        : s.changes == "deletes" ? "CAN DELETE"
+                                        : "NOT SET";
+                                    tint: s.changes == "none" ? #4ade80
+                                        : s.changes == "moves" ? #f59e0b
+                                        : s.changes == "deletes" ? #f87171
+                                        : #64748b;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Text { text: s.description; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
+                            if s.tools != "": Text {
+                                text: "Uses: " + s.tools;
+                                color: #64748b;
+                                font-size: 11px;
+                                font-family: "Consolas";
+                                wrap: word-wrap;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                text: "Run";
+                                enabled: s.enabled && !root.busy;
+                                clicked => { root.run-skill(s.id); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Switch {
+                                checked: s.enabled;
+                                toggled => { root.toggle-skill(s.id, self.checked); }
+                            }
+                        }
+                    }
+                }
+
+            }
+            }
+
+            // ---- MCP tab ----
+            ScrollView {
+            width: parent.width;
+            height: parent.height;
+            content-width: self.visible-width;
+            visible: root.tools-tab == "mcp";
+            VerticalLayout {
+                alignment: start;
+                padding: 24px;
+                spacing: 12px;
+
+                Placeholder {
+                    title: "MCP servers";
+                    body: "Connect extra tools through the Model Context Protocol, such as file search, a calendar or a browser. Connected servers and their tools will be listed here.";
+                }
+            }
+            }
+            }
+        }
+
+        // ---- Monitor ---------------------------------------------------
+        ScrollView {
+            width: parent.width;
+            content-width: self.visible-width;
+            height: parent.height;
+            visible: root.page == "monitor";
+            VerticalLayout {
+                alignment: start;
+                padding: 24px;
+                spacing: 14px;
+
+                Text { text: "System Monitor"; font-size: 22px; font-weight: 700; color: #f8fafc; }
+                Text {
+                    text: "Live numbers, refreshed every 2 seconds while this page is open.";
+                    color: #94a3b8; font-size: 13px;
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    for m in root.mon-metrics: Card {
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            alignment: start;
+                            StatBar { label: m.label; value: m.value; detail: m.detail; }
+                            Text { text: m.sub; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    Card {
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            alignment: start;
+                            SectionTitle { text: "NETWORK"; }
+                            InfoRow { label: "Download"; value: root.mon-net-down; }
+                            InfoRow { label: "Upload"; value: root.mon-net-up; }
+                        }
+                    }
+                    Card {
+                        horizontal-stretch: 2;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            alignment: start;
+                            SectionTitle { text: "DISKS"; }
+                            for d in root.mon-disks: StatBar { label: d.name; value: d.value; detail: d.detail; }
+                            SectionTitle { text: "HEALTH"; }
+                            for h in root.mon-health: Text { text: h; color: #cbd5e1; font-size: 12px; wrap: word-wrap; }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    Card {
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 6px;
+                            alignment: start;
+                            SectionTitle { text: "TOP APPS BY CPU"; }
+                            for p in root.mon-top-cpu: HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: p.name; color: #e2e8f0; font-size: 12px; overflow: elide; horizontal-stretch: 1; }
+                                Text { text: p.cpu; color: #38bdf8; font-size: 12px; width: 56px; horizontal-alignment: right; }
+                            }
+                        }
+                    }
+                    Card {
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 6px;
+                            alignment: start;
+                            SectionTitle { text: "TOP APPS BY MEMORY"; }
+                            for p in root.mon-top-mem: HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: p.name; color: #e2e8f0; font-size: 12px; overflow: elide; horizontal-stretch: 1; }
+                                Text { text: p.mem; color: #38bdf8; font-size: 12px; width: 72px; horizontal-alignment: right; }
+                            }
+                        }
+                    }
+                }
+
+                SectionTitle { text: "STARTUP APPS"; }
+                Card {
+                    VerticalLayout {
+                        padding: 14px;
+                        Text { text: root.mon-startup == "" ? "Reading startup items…" : root.mon-startup; color: #cbd5e1; font-size: 12px; wrap: word-wrap; }
+                    }
+                }
+            }
+        }
+
+        // ---- About -----------------------------------------------------
+        ScrollView {
+            width: parent.width;
+            content-width: self.visible-width;
+            height: parent.height;
+            visible: root.page == "about";
+            VerticalLayout {
+                alignment: start;
+                padding: 24px;
+                spacing: 14px;
+
+                Text { text: "AI Desktop Manager"; font-size: 22px; font-weight: 700; color: #f8fafc; }
+                Text {
+                    text: "A native desktop assistant that uses Claude to inspect and tidy your machine.";
+                    color: #94a3b8; font-size: 13px; wrap: word-wrap;
+                }
+
+                Card {
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 8px;
+                        InfoRow { label: "Version"; value: root.app-version; }
+                        InfoRow { label: "Chat backend"; value: root.backend-text; }
+                        InfoRow { label: "Model"; value: root.model-text; }
+                        InfoRow { label: "Account"; value: root.auth-text; }
+                        InfoRow { label: "Computer"; value: root.host-text; }
+                        InfoRow { label: "Built with"; value: "Rust, Tokio and Slint"; }
+                    }
+                }
+
+                SectionTitle { text: "SAFETY"; }
+                Card {
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 6px;
+                        for r in root.rules: Text { text: "• " + r; color: #cbd5e1; font-size: 13px; wrap: word-wrap; }
+                    }
+                }
+
+                SectionTitle { text: "SETTINGS"; }
+                Text {
+                    text: "Backend and model are set in the .env file: CHAT_BACKEND=api switches to the Claude API, and CLAUDE_MODEL picks a model. Restart the app after changing it.";
+                    color: #94a3b8; font-size: 12px; wrap: word-wrap;
+                }
+            }
+        }
+        }
     }
 
     // ---- Approval dialog for actions that change things ----------------
@@ -202,8 +882,8 @@ export component AppWindow inherits Window {
         background: #000000b0;
         TouchArea { }  // swallow clicks behind the dialog
         Rectangle {
-            width: 460px;
-            height: 240px;
+            width: 560px;
+            height: root.confirm-note == "" ? 330px : 470px;
             background: #0f172a;
             border-radius: 12px;
             border-width: 1px;
@@ -213,11 +893,115 @@ export component AppWindow inherits Window {
                 spacing: 12px;
                 Text { text: "Approve this action?"; font-size: 16px; font-weight: 700; color: #fbbf24; }
                 Text { text: root.confirm-text; wrap: word-wrap; color: #e2e8f0; vertical-stretch: 1; }
+                if root.confirm-note != "": Rectangle {
+                    background: #1c1407;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: #b45309;
+                    height: note-text.preferred-height + 20px;
+                    note-text := Text {
+                        x: 10px;
+                        y: 10px;
+                        width: parent.width - 20px;
+                        text: root.confirm-note;
+                        wrap: word-wrap;
+                        font-size: 13px;
+                        color: #fde68a;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.confirm-can-ask: Button {
+                        text: root.confirm-asking ? "Asking Claude…" : "Is it safe? Ask Claude";
+                        enabled: !root.confirm-asking;
+                        clicked => { root.ask-safe(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "Deny"; clicked => { root.confirm(false); } }
+                    Button { text: "Allow"; primary: true; clicked => { root.confirm(true); } }
+                }
+            }
+        }
+    }
+
+    // ---- Rule editor (add / edit) ---------------------------------------
+    if root.rule-editor-visible: Rectangle {
+        background: #000000b0;
+        TouchArea { }
+        Rectangle {
+            width: 520px;
+            height: 340px;
+            background: #0f172a;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: #38bdf8;
+            VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                Text {
+                    text: root.rule-edit-id == "" ? "Add a rule" : "Edit rule";
+                    font-size: 16px; font-weight: 700; color: #f8fafc;
+                }
+                Text { text: "Title"; font-size: 12px; color: #94a3b8; }
+                LineEdit {
+                    text <=> root.rule-edit-title;
+                    placeholder-text: "e.g. Keep answers concise";
+                }
+                Text { text: "What Claude should do"; font-size: 12px; color: #94a3b8; }
+                TextEdit {
+                    text <=> root.rule-edit-text;
+                    wrap: word-wrap;
+                    vertical-stretch: 1;
+                }
                 HorizontalLayout {
                     alignment: end;
                     spacing: 8px;
-                    Button { text: "Deny"; clicked => { root.confirm(false); } }
-                    Button { text: "Allow"; primary: true; clicked => { root.confirm(true); } }
+                    Button { text: "Cancel"; clicked => { root.rule-editor-visible = false; } }
+                    Button {
+                        text: "Save";
+                        primary: true;
+                        enabled: root.rule-edit-title != "" && root.rule-edit-text != "";
+                        clicked => {
+                            root.save-rule(root.rule-edit-id, root.rule-edit-title, root.rule-edit-text);
+                            root.rule-editor-visible = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Delete rule confirmation ----------------------------------------
+    if root.rule-delete-id != "": Rectangle {
+        background: #000000b0;
+        TouchArea { }
+        Rectangle {
+            width: 420px;
+            height: 170px;
+            background: #0f172a;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: #f87171;
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                Text { text: "Delete this rule?"; font-size: 16px; font-weight: 700; color: #fca5a5; }
+                Text {
+                    text: "\"" + root.rule-delete-title + "\" will be removed. To keep it but stop using it, turn it off instead.";
+                    wrap: word-wrap; color: #e2e8f0; vertical-stretch: 1;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button { text: "Cancel"; clicked => { root.rule-delete-id = ""; } }
+                    Button {
+                        text: "Delete";
+                        primary: true;
+                        clicked => {
+                            root.delete-rule(root.rule-delete-id);
+                            root.rule-delete-id = "";
+                        }
+                    }
                 }
             }
         }

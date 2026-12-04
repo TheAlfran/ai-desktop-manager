@@ -13,7 +13,7 @@ use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-pub const LOGIN_HINT: &str = "Sign Claude Code in to your Claude Pro account: open a terminal, run \
+pub const LOGIN_HINT: &str = "Sign the Claude Code CLI in to your Claude plan: open a terminal, run \
      `claude auth login`, finish in the browser, then send your message again.";
 
 pub struct ClaudeCode {
@@ -37,49 +37,97 @@ fn base_command(exe: &PathBuf) -> Command {
     cmd
 }
 
-/// One-line sign-in summary for the sidebar, plus whether it's usable.
+/// Detects the Claude Code CLI and the account it's signed in with.
+/// Returns whether it's usable plus a one-line sidebar summary. The app never
+/// handles credentials itself: sign in or out with `claude auth login` / `logout`.
 pub async fn auth_summary() -> (bool, String) {
     let out = base_command(&claude_exe()).args(["auth", "status"]).stdin(Stdio::null()).output().await;
     let out = match out {
         Ok(o) => o,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return (false, "Claude Code is not installed (winget install Anthropic.ClaudeCode)".into())
+            return (
+                false,
+                "Claude Code CLI not found. Install it with `winget install Anthropic.ClaudeCode`, \
+                 sign in once with `claude auth login`, then click Check again."
+                    .into(),
+            )
         }
-        Err(e) => return (false, format!("Could not run Claude Code: {e}")),
+        Err(e) => return (false, format!("Could not run the Claude Code CLI: {e}")),
     };
     let status: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
     if status["loggedIn"].as_bool() == Some(true) {
         let who = status["email"].as_str().or(status["account"]["email"].as_str()).unwrap_or("");
-        let plan = status["subscriptionType"].as_str().unwrap_or("Claude plan");
-        (true, format!("Using your {plan} via Claude Code {who}").trim().to_string())
+        let plan = match status["subscriptionType"].as_str() {
+            Some(p) if !p.is_empty() => format!("Claude {}", capitalize(p)),
+            _ => "Claude".to_string(),
+        };
+        (true, format!("Using your {plan} plan via Claude Code\n{who}").trim().to_string())
     } else {
-        (false, "Claude Code is not signed in. Run `claude auth login` in a terminal.".into())
+        (
+            false,
+            "Claude Code CLI found, but it isn't signed in. Run `claude auth login` in a terminal, \
+             then click Check again."
+                .into(),
+        )
     }
 }
 
-/// Opens `claude auth login --claudeai` in its own console window (it may ask
-/// you to paste a code) and waits for it to close.
-pub async fn login() -> Result<()> {
-    let exe = claude_exe();
-    let mut cmd = tokio::process::Command::new(&exe);
-    cmd.args(["auth", "login", "--claudeai"])
-        .env_remove("ANTHROPIC_API_KEY")
-        .env_remove("ANTHROPIC_AUTH_TOKEN");
-    #[cfg(windows)]
-    cmd.creation_flags(0x0000_0010); // CREATE_NEW_CONSOLE: visible window for the login prompts
-    let status = cmd.status().await.map_err(|e| anyhow!("could not start `claude auth login`: {e}"))?;
-    if !status.success() {
-        bail!("`claude auth login` did not finish ({status})");
+const REVIEW_SYSTEM: &str = "You check whether files are safe to delete on a Windows PC. You can't run tools; \
+    judge only from the paths, names, sizes and ages you're given. The items go to the Recycle Bin, so they can \
+    be restored. Reply in plain text, at most 6 short lines, no markdown. The first line is exactly one of: \
+    SAFE TO DELETE, PROBABLY SAFE, CAUTION, NOT RECOMMENDED. Then the reasons: name anything that looks \
+    important (personal documents, app settings or logins, saved data, browser profiles, game saves, system \
+    files) and what deleting it could lose or break. If you can't tell, say so.";
+
+/// A one-off, tool-free question to Claude (on the same plan) about whether `details` are safe to delete.
+/// Separate from the chat session, so it works while a chat turn is waiting for approval.
+pub async fn safety_review(details: &str) -> Result<String> {
+    let workdir = dirs::data_local_dir()
+        .ok_or_else(|| anyhow!("no local app data folder"))?
+        .join("AI Desktop Manager")
+        .join("claude-workspace");
+    std::fs::create_dir_all(&workdir)?;
+    let model = std::env::var("CLAUDE_MODEL")
+        .ok()
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| "sonnet".to_string()); // a short check doesn't need the biggest model
+
+    let mut cmd = base_command(&claude_exe());
+    cmd.current_dir(&workdir)
+        .args(["-p", "--output-format", "text", "--tools", "", "--strict-mcp-config"])
+        .args(["--no-session-persistence", "--disable-slash-commands", "--permission-mode", "dontAsk"])
+        .args(["--model", &model])
+        .args(["--append-system-prompt", REVIEW_SYSTEM])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => anyhow!("Claude Code (claude) was not found."),
+        _ => anyhow!("could not start Claude Code: {e}"),
+    })?;
+    let mut stdin = child.stdin.take().context("no stdin")?;
+    stdin.write_all(format!("Is this safe to delete?\n\n{details}").as_bytes()).await?;
+    drop(stdin);
+
+    let out = tokio::time::timeout(std::time::Duration::from_secs(120), child.wait_with_output())
+        .await
+        .map_err(|_| anyhow!("Claude took too long to answer"))??;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || text.is_empty() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let detail = if text.is_empty() { err.trim().to_string() } else { text };
+        if looks_like_auth_error(&detail) {
+            bail!("{detail}\n\n{LOGIN_HINT}");
+        }
+        bail!("Claude Code: {detail}");
     }
-    Ok(())
+    Ok(text)
 }
 
-pub async fn logout() -> Result<()> {
-    let out = base_command(&claude_exe()).args(["auth", "logout"]).stdin(Stdio::null()).output().await?;
-    if !out.status.success() {
-        bail!("`claude auth logout` failed: {}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    Ok(())
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 impl ClaudeCode {

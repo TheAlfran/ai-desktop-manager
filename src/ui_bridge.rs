@@ -1,7 +1,9 @@
 //! Thread-safe handle the Tokio side uses to update the Slint UI.
 
-use crate::{AppWindow, ChatMessage};
-use slint::{ComponentHandle, Model, VecModel, Weak};
+use crate::monitor::{ProcRow, Snapshot};
+use crate::{AppWindow, ChatMessage, DiskInfo, MetricInfo, ProcInfo};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
+use std::rc::Rc;
 use std::time::Duration;
 
 /// Append a message. Must be called on the UI thread.
@@ -45,16 +47,33 @@ impl Ui {
         self.with(move |ui| ui.set_host_text(host.into()));
     }
 
-    pub fn set_stats(&self, cpu: f32, mem_pct: f32, cpu_text: String, mem_text: String) {
+    pub fn set_monitor(&self, s: Snapshot) {
+        fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+            ModelRc::from(Rc::new(VecModel::from(items)))
+        }
         self.with(move |ui| {
-            ui.set_cpu_usage(cpu);
-            ui.set_mem_usage(mem_pct);
-            ui.set_cpu_text(cpu_text.into());
-            ui.set_mem_text(mem_text.into());
+            ui.set_mon_metrics(model(
+                s.metrics
+                    .into_iter()
+                    .map(|m| MetricInfo { label: m.label.into(), value: m.value, detail: m.detail.into(), sub: m.sub.into() })
+                    .collect(),
+            ));
+            ui.set_mon_net_down(s.net_down.into());
+            ui.set_mon_net_up(s.net_up.into());
+            ui.set_mon_disks(model(
+                s.disks.into_iter().map(|d| DiskInfo { name: d.name.into(), value: d.value, detail: d.detail.into() }).collect(),
+            ));
+            ui.set_mon_health(model(s.health.into_iter().map(SharedString::from).collect()));
+            let procs = |v: Vec<ProcRow>| -> ModelRc<ProcInfo> {
+                model(v.into_iter().map(|p| ProcInfo { name: p.name.into(), cpu: p.cpu.into(), mem: p.mem.into() }).collect())
+            };
+            ui.set_mon_top_cpu(procs(s.top_cpu));
+            ui.set_mon_top_mem(procs(s.top_mem));
+            ui.set_mon_startup(s.startup.into());
         });
     }
 
-    /// `kind`: "plan" | "plan-none" (Claude Code) or "none" | "key" | "profile" (API)
+    /// `kind`: "plan" | "plan-none" (Claude Code CLI) or "none" | "key" (API)
     pub fn set_auth(&self, kind: &'static str, text: String) {
         self.with(move |ui| {
             ui.set_auth_kind(kind.into());
@@ -62,12 +81,22 @@ impl Ui {
         });
     }
 
-    pub fn set_signing_in(&self, on: bool) {
-        self.with(move |ui| ui.set_signing_in(on));
+    pub fn set_action_pending(&self, on: bool) {
+        self.with(move |ui| ui.set_action_pending(on));
+    }
+
+    /// Updates the "Is it safe?" answer in the dialog; `asking` disables the button while waiting.
+    pub fn set_confirm_asking(&self, asking: bool, note: String) {
+        self.with(move |ui| {
+            ui.set_confirm_asking(asking);
+            ui.set_confirm_note(note.into());
+        });
     }
 
     pub fn show_confirm(&self, text: String) {
         self.with(move |ui| {
+            ui.set_confirm_note("".into());
+            ui.set_confirm_asking(false);
             ui.set_confirm_text(text.into());
             ui.set_confirm_visible(true);
         });

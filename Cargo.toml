@@ -14,10 +14,21 @@ sysinfo = "0.33"
 dirs = "6"
 open = "5"
 dotenvy = "0.15"
+kamadak-exif = "0.6"
+trash = "5.4.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_Foundation"] }
 
 [build-dependencies]
 slint-build = "1"
 
 [profile.release]
-lto = "thin"
+lto = "fat"
+codegen-units = 1
 strip = true
+
+# Dev builds: optimise the dependencies (Slint, Tokio, sysinfo…) so the debug window
+# runs smoothly and uses less CPU; our own code stays quick to rebuild.
+[profile.dev.package."*"]
+opt-level = 2

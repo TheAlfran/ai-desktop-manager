@@ -72,8 +72,7 @@ async fn serve_call(stream: TcpStream, ctx: &ToolCtx, lock: &Mutex<()>, expected
     let input = req["input"].clone();
 
     let _guard = lock.lock().await;
-    ctx.ui.push("tool", format!("{name} {input}"));
-    ctx.ui.set_status(format!("Running {name}…"));
+    tools::announce(ctx, &name, &input);
     let reply = match tools::execute(&name, &input, ctx).await {
         Ok(text) => json!({ "ok": true, "text": text }),
         Err(e) => json!({ "ok": false, "text": format!("Error: {e:#}") }),

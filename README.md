@@ -6,7 +6,10 @@ A native desktop assistant built with **Rust + Tokio + Slint** that uses Claude 
 - Chat with Claude, which can call local tools:
   - `get_known_folders`, `get_system_info`, `list_processes`, `list_directory` (read-only)
   - `create_folder`, `move_path`, `open_path` — each one pops an **Approve / Deny** dialog first
-- No delete tool on purpose; moves refuse to overwrite.
+  - `move_to_recycle_bin` — delete only to the Recycle Bin, never permanently
+- Safety rules enforced in code (`src/safety.rs`): every change needs approval, moves refuse to
+  overwrite, system/app folders are protected, opening never runs programs, and deleting is
+  refused wherever Windows would delete permanently (no Recycle Bin, too big for it, or turned off).
 
 ## Architecture
 
@@ -30,7 +33,7 @@ A native desktop assistant built with **Rust + Tokio + Slint** that uses Claude 
 
 1. Rust: `winget install Rustlang.Rustup` (then open a new terminal)
 2. MSVC linker: Visual Studio Build Tools with the **Desktop development with C++** workload
-3. An Anthropic API key
+3. The Claude Code CLI, signed in (see below). An API key is only needed for the optional API backend
 
 ## Chat backends
 
@@ -38,10 +41,17 @@ A native desktop assistant built with **Rust + Tokio + Slint** that uses Claude 
 
 The chat runs the unmodified Claude Code CLI (`claude -p`) signed in with your
 own Claude Pro/Max plan, so usage counts against your plan's limits instead of
-API billing.
+API billing. The app has no login of its own: it detects the CLI and uses
+whatever account it's signed in with. The sidebar's **Account** box shows the
+plan it found (e.g. "Using your Claude Pro plan via Claude Code").
 
 1. `winget install Anthropic.ClaudeCode`
-2. Click **Sign in with Claude** in the sidebar (or run `claude auth login`).
+2. Sign the CLI in once: run `claude auth login` in a terminal.
+
+If the CLI is missing or signed out, the Account box says what to do. Click
+**Check again** (or just send a message; the app re-checks) once it's fixed. To
+sign out or switch accounts, use `claude auth logout` / `claude auth login`.
+If `claude` isn't found, set `CLAUDE_PATH=` in `.env` to its full path.
 
 How it's wired: each message runs `claude -p --output-format stream-json`
 (resuming the same session) with Claude Code's built-in tools turned off
@@ -55,21 +65,12 @@ plan. If you share this app, switch those builds to the API backend.
 
 ### Claude API — `CHAT_BACKEND=api` in `.env`
 
-Billed per use to an Anthropic API account (console.anthropic.com). Two ways to
-connect:
+Billed per use to an Anthropic API account (console.anthropic.com). Copy
+`.env.example` to `.env` and paste your key after `ANTHROPIC_API_KEY=`. `.env`
+is git-ignored, so it is never committed or pushed.
 
-**Sign in with Anthropic (no key to manage).** Install the Anthropic CLI
-(`winget install Anthropic.Ant`), open the app and click **Sign in with
-Anthropic** in the sidebar. `ant auth login` opens your browser; afterwards the
-app gets short-lived tokens from `ant auth print-credentials --access-token`.
-**Sign out** runs `ant auth logout`. If `ant` isn't found, set `ANT_PATH=` in
-`.env` to the full path of `ant.exe`.
-
-**API key.** Copy `.env.example` to `.env` and paste your key after
-`ANTHROPIC_API_KEY=`. `.env` is git-ignored, so it is never committed or pushed.
-
-The app uses the first of: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, then the
-`ant` sign-in. Settings are read from real environment variables, then `.env`
+The app uses the first of: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`.
+Settings are read from real environment variables, then `.env`
 next to the executable (the installed app), then `.env` in the current folder
 (`cargo run`). Optional `CLAUDE_MODEL=` picks another model (default
 `claude-opus-5-5`).
@@ -84,5 +85,9 @@ cargo run --release      # run from the project
 
 ## Extending
 
-Add a tool in `tools.rs`: one entry in `definitions()` and one arm in `execute()`.
-Call `confirm(ctx, "...")` before anything that changes the machine.
+Add a tool in `tools.rs`: one entry in `definitions()`, then either
+- a read-only tool: add its name to `READ_ONLY` and an arm in `execute()`, or
+- a tool that changes something: a `Change` variant, checked in `plan_change()` (call the
+  `safety::check_*` functions there), with its dialog text in `prompt()` and the work in `apply()`.
+
+Any tool not in `READ_ONLY` always goes through the approval dialog.

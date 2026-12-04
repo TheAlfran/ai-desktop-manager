@@ -18,9 +18,9 @@ pub struct Claude {
 }
 
 impl Claude {
-    /// Resolves credentials (API key, token, or `ant` sign-in) and the optional `CLAUDE_MODEL`.
-    pub async fn connect() -> Result<Self> {
-        let auth = Auth::resolve().await?;
+    /// Resolves credentials (API key or token) and the optional `CLAUDE_MODEL`.
+    pub fn connect() -> Result<Self> {
+        let auth = Auth::resolve()?;
         let model = std::env::var("CLAUDE_MODEL")
             .ok()
             .map(|m| m.trim().to_string())
@@ -44,8 +44,7 @@ impl Claude {
             .contains(&self.model.as_str())
     }
 
-    /// One Messages API call. Retries 408/429/5xx and connection errors,
-    /// and fetches a fresh sign-in token once on a 401.
+    /// One Messages API call. Retries 408/429/5xx and connection errors.
     pub async fn send(&self, system: &str, tools: &Value, messages: &[Value]) -> Result<Value> {
         let mut body = json!({
             "model": self.model,
@@ -67,7 +66,6 @@ impl Claude {
         }
 
         let mut attempt = 0;
-        let mut refreshed_token = false;
         loop {
             attempt += 1;
             let mut req = self
@@ -78,7 +76,7 @@ impl Claude {
             if !betas.is_empty() {
                 req = req.header("anthropic-beta", betas.join(","));
             }
-            let req = self.auth.apply(req).await?;
+            let req = self.auth.apply(req);
 
             let resp = match req.send().await {
                 Ok(r) => r,
@@ -107,20 +105,12 @@ impl Claude {
             }
 
             let code = status.as_u16();
-            if code == 401 && self.auth.is_profile() && !refreshed_token {
-                refreshed_token = true;
-                self.auth.invalidate().await;
-                continue;
-            }
             let retryable = should_retry_header.unwrap_or(code == 408 || code == 429 || code >= 500);
             if retryable && attempt < MAX_ATTEMPTS {
                 tokio::time::sleep(backoff(attempt, retry_after)).await;
                 continue;
             }
             let msg = value["error"]["message"].as_str().unwrap_or("unknown error");
-            if code == 401 && self.auth.is_profile() {
-                bail!("Your sign-in has expired or was revoked ({msg}). Click \"Sign in\" again.");
-            }
             bail!("Claude API error {code}: {msg}");
         }
     }

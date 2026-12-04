@@ -1,4 +1,4 @@
-//! Finding external command-line tools (`ant`, `claude`).
+//! Finding external command-line tools (`claude`).
 //!
 //! An app started from the Start Menu may have an older PATH than the one a
 //! fresh winget install wrote, so we also look where winget puts packages.
