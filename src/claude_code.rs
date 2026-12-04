@@ -125,6 +125,26 @@ pub async fn safety_review(details: &str) -> Result<String> {
     Ok(text)
 }
 
+/// Deletes `mcp-config-<pid>.json` files (and the old shared `mcp-config.json`) left by apps that are no longer running.
+fn remove_stale_configs(dir: &std::path::Path) {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let stale = if name == "mcp-config.json" {
+            true
+        } else {
+            match name.strip_prefix("mcp-config-").and_then(|n| n.strip_suffix(".json")).and_then(|n| n.parse::<u32>().ok()) {
+                Some(pid) => pid != std::process::id() && sys.process(sysinfo::Pid::from_u32(pid)).is_none(),
+                None => false,
+            }
+        };
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
@@ -150,7 +170,10 @@ impl ClaudeCode {
                 }
             }
         });
-        let mcp_config = workdir.join("mcp-config.json");
+        // One config file per running app, so two copies (or a dev restart) never overwrite each
+        // other's port and token.
+        remove_stale_configs(&workdir);
+        let mcp_config = workdir.join(format!("mcp-config-{}.json", std::process::id()));
         std::fs::write(&mcp_config, serde_json::to_vec_pretty(&config)?)?;
 
         let model = std::env::var("CLAUDE_MODEL").ok().map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
@@ -163,15 +186,20 @@ impl ClaudeCode {
 
     /// Sends one user message and streams Claude's replies into the chat.
     pub async fn ask(&mut self, prompt: &str, system: &str, ui: &Ui) -> Result<()> {
-        let result = self.run(prompt, system, ui).await;
-        if result.is_err() {
-            // Don't keep resuming a session that just failed.
-            self.session = None;
+        match self.run(prompt, system, ui).await {
+            Ok(suggestions) => {
+                ui.set_suggestions(suggestions.unwrap_or_else(crate::ui_bridge::default_suggestions));
+                Ok(())
+            }
+            Err(e) => {
+                // Don't keep resuming a session that just failed.
+                self.session = None;
+                Err(e)
+            }
         }
-        result
     }
 
-    async fn run(&mut self, prompt: &str, system: &str, ui: &Ui) -> Result<()> {
+    async fn run(&mut self, prompt: &str, system: &str, ui: &Ui) -> Result<Option<Vec<String>>> {
         let mut cmd = base_command(&self.exe);
         cmd.current_dir(&self.workdir)
             .args(["-p", "--output-format", "stream-json", "--verbose"])
@@ -217,6 +245,8 @@ impl ClaudeCode {
 
         let mut lines = BufReader::new(child.stdout.take().context("no stdout")?).lines();
         let mut final_result: Option<Value> = None;
+        let mut suggestions: Option<Vec<String>> = None; // follow-up buttons from the reply
+        let mut held: Option<String> = None; // latest text: the answer if nothing follows it
         while let Some(line) = lines.next_line().await? {
             let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
             if let Some(id) = msg["session_id"].as_str() {
@@ -233,12 +263,31 @@ impl ClaudeCode {
                 }
                 // "<synthetic>" messages repeat an error that the result line reports anyway.
                 "assistant" if msg["message"]["model"] != "<synthetic>" => {
-                    for block in msg["message"]["content"].as_array().into_iter().flatten() {
+                    // More output followed the text we were holding, so it was a remark on the way,
+                    // not the answer: it goes into the reply's "worked through" container.
+                    if let Some(remark) = held.take() {
+                        ui.add_remark(remark);
+                    }
+                    let content = msg["message"]["content"].as_array().cloned().unwrap_or_default();
+                    let uses_tools = content.iter().any(|b| b["type"] == "tool_use");
+                    let mut texts = Vec::new();
+                    for block in &content {
                         if block["type"] == "text" {
-                            let text = block["text"].as_str().unwrap_or_default().trim();
-                            if !text.is_empty() {
-                                ui.push("assistant", text);
+                            let (body, found) = crate::ui_bridge::split_suggestions(block["text"].as_str().unwrap_or_default().trim());
+                            if found.is_some() {
+                                suggestions = found;
                             }
+                            if !body.is_empty() {
+                                texts.push(body);
+                            }
+                        }
+                    }
+                    let text = texts.join("\n\n");
+                    if !text.is_empty() {
+                        if uses_tools {
+                            ui.add_remark(text);
+                        } else {
+                            held = Some(text); // the answer, unless more work follows
                         }
                     }
                 }
@@ -247,6 +296,10 @@ impl ClaudeCode {
             }
         }
 
+        // Nothing came after the last text: that was the answer.
+        if let Some(answer) = held.take() {
+            ui.push("assistant", answer);
+        }
         let status = child.wait().await?;
         let stderr = stderr_task.await.unwrap_or_default();
         match final_result {
@@ -257,7 +310,7 @@ impl ClaudeCode {
                 }
                 bail!("Claude Code: {text}");
             }
-            Some(_) => Ok(()),
+            Some(_) => Ok(suggestions),
             None if !status.success() => {
                 let detail = stderr.trim();
                 if looks_like_auth_error(detail) {
@@ -265,7 +318,7 @@ impl ClaudeCode {
                 }
                 bail!("Claude Code exited with {status}: {detail}");
             }
-            None => Ok(()),
+            None => Ok(suggestions),
         }
     }
 }

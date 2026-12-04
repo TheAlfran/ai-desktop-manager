@@ -77,9 +77,25 @@ component IconButton inherits Rectangle {
     }
 }
 
+// One piece of a formatted reply: a paragraph, or a list item with its bullet or number.
+export struct ReplyBlock {
+    marker: string,   // "" for a paragraph, "•" or "2." for a list item
+    indent: int,      // nesting level of a list item
+    top: length,      // space above this block
+    text: styled-text,
+}
+
 export struct ChatMessage {
-    role: string, // "user" | "assistant" | "tool" | "error"
-    text: string,
+    role: string,  // "user" | "assistant" | "process" | "error" | "action"
+    text: string,  // for "process": the summary shown once it's done
+    // "process" only: the steps of one reply (one per line), how many, and its accordion state.
+    steps: string,
+    count: int,
+    open: bool,
+    done: bool,
+    stopped: bool, // the user clicked Stop
+    // "assistant" only: the reply as formatted blocks (paragraphs and list items).
+    blocks: [ReplyBlock],
 }
 
 // Monitor page.
@@ -195,6 +211,48 @@ component Placeholder inherits Card {
     }
 }
 
+// Small rounded button for quick actions and suggested next steps.
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 32px;
+    width: min(label.preferred-width + 32px, 340px);
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: !root.enabled ? #1e293b : touch.has-hover ? #38bdf8 : #334155;
+    background: root.enabled && touch.has-hover ? #0c4a6e : #0b1220;
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    label := Text {
+        text: root.text;
+        font-size: 12px;
+        color: root.enabled ? #cbd5e1 : #475569;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Three softly pulsing dots: "working on it".
+component ThinkingDots inherits VerticalLayout {
+    in property <color> tint: #38bdf8;
+    alignment: center;
+    HorizontalLayout {
+        spacing: 4px;
+        for i in 3: Rectangle {
+            width: 5px;
+            height: 5px;
+            border-radius: 2.5px;
+            background: root.tint;
+            opacity: 0.25 + 0.75 * (0.5 + 0.5 * sin(animation-tick() / 1s * 300deg - i * 70deg));
+        }
+    }
+}
+
 component InfoRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> value;
@@ -238,6 +296,7 @@ export component AppWindow inherits Window {
     in property <bool> busy;
     in property <string> status: "Ready";
     in property <string> host-text;
+    in property <[string]> suggestions; // follow-up buttons shown after an answer
     in property <[MetricInfo]> mon-metrics;
     in property <string> mon-net-down;
     in property <string> mon-net-up;
@@ -285,11 +344,27 @@ export component AppWindow inherits Window {
     callback send(string);
     in property <bool> action-pending; // a Delete card in the chat is waiting for a click
     callback action(bool);             // Delete (true) / Cancel (false) on that card
+    in property <bool> auth-checked;   // the first look for the Claude CLI has finished
+    in-out property <bool> ai-skipped; // the user chose "Continue without the AI assistant"
+    out property <bool> ai-ready: root.auth-kind == "plan" || root.auth-kind == "key";
+    callback open-install-guide();
+    callback stop(); // the ■ button: stop the reply being worked on
     callback recheck();
     callback confirm(bool);
     callback clear-chat();
 
     changed page => { root.monitor-visible(root.page == "monitor"); }
+
+    // Live "1m 40s" timer next to the current step while a reply is being worked out.
+    property <duration> work-started;
+    changed busy => {
+        if (self.busy) {
+            self.work-started = animation-tick();
+        }
+    }
+    property <int> work-secs: root.busy ? floor((animation-tick() - root.work-started) / 1s) : 0;
+    property <string> work-time: root.work-secs < 60 ? root.work-secs + "s"
+        : floor(root.work-secs / 60) + "m " + mod(root.work-secs, 60) + "s";
 
     public function scroll-to-bottom() {
         list.content-y = min(0px, list.visible-height - list.content-height);
@@ -322,31 +397,6 @@ export component AppWindow inherits Window {
                     NavItem { label: "About"; selected: root.page == "about"; clicked => { root.page = "about"; } }
                 }
 
-                if root.page == "chat": VerticalLayout {
-                    spacing: 8px;
-                    // Each button runs a skill (see the Skills tab).
-                    SectionTitle { text: "Quick actions"; }
-                    Button {
-                        text: "System health check";
-                        enabled: !root.busy;
-                        clicked => { root.run-skill("health-report"); }
-                    }
-                    Button {
-                        text: "Why is my PC slow?";
-                        enabled: !root.busy;
-                        clicked => { root.run-skill("startup-check"); }
-                    }
-                    Button {
-                        text: "Tidy my Desktop";
-                        enabled: !root.busy;
-                        clicked => { root.run-skill("desktop-cleanup"); }
-                    }
-                    Button {
-                        text: "Tidy Downloads";
-                        enabled: !root.busy;
-                        clicked => { root.run-skill("tidy-downloads"); }
-                    }
-                }
 
                 Rectangle { vertical-stretch: 1; }
 
@@ -381,83 +431,341 @@ export component AppWindow inherits Window {
             width: parent.width;
             height: parent.height;
             visible: root.page == "chat";
-            padding: 12px;
-            spacing: 8px;
+            padding-left: 22px;
+            padding-right: 22px;
+            padding-top: 14px;
+            padding-bottom: 12px;
+            spacing: 10px;
 
-            list := ListView {
+            // Shown instead of a working chat when there's no Claude CLI (or it isn't signed in).
+            if root.auth-checked && !root.ai-ready: Rectangle {
+                background: #1c1407;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #b45309;
+                height: ai-off.preferred-height + 24px;
+                ai-off := VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    Text { text: "AI assistant is off"; font-size: 13px; font-weight: 700; color: #fbbf24; }
+                    Text { text: root.auth-text; wrap: word-wrap; font-size: 12px; color: #fde68a; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        if root.auth-kind == "plan-none": Button {
+                            text: "Check again";
+                            primary: true;
+                            enabled: !root.busy;
+                            clicked => { root.recheck(); }
+                        }
+                        if root.auth-kind == "plan-none": Button {
+                            text: "How to install";
+                            clicked => { root.open-install-guide(); }
+                        }
+                        Button { text: "Open Monitor"; clicked => { root.page = "monitor"; } }
+                    }
+                }
+            }
+
+            // Messages. Only what you type gets a bubble; replies are plain text on the page.
+            Rectangle {
                 vertical-stretch: 1;
-                for m in root.messages: VerticalLayout {
-                    padding-left: 8px;
+
+                list := ListView {
+                    width: parent.width;
+                    height: parent.height;
+                    for m in root.messages: VerticalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        padding-top: 7px;
+                        padding-bottom: 7px;
+
+                        // You: a bubble on the right, never full width.
+                        if m.role == "user": HorizontalLayout {
+                            Rectangle { horizontal-stretch: 1; }
+                            Rectangle {
+                                max-width: max(240px, (root.width - 330px) * 0.78);
+                                background: #1e3a8a;
+                                border-radius: 16px;
+                                VerticalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    padding-top: 9px;
+                                    padding-bottom: 9px;
+                                    Text { text: m.text; wrap: word-wrap; font-size: 14px; color: #eff6ff; }
+                                }
+                            }
+                        }
+
+                        // The assistant: formatted text (bold, bullets, numbered lists), no container,
+                        // with a gap between paragraphs and lists. The text can be selected and copied.
+                        if m.role == "assistant": HorizontalLayout {
+                            VerticalLayout {
+                                max-width: 780px;
+                                for block in m.blocks: HorizontalLayout {
+                                    padding-top: block.top;
+                                    padding-left: block.indent * 20px;
+                                    spacing: 8px;
+                                    // Bullet or number in its own column: wrapped lines line up with the text.
+                                    if block.marker != "": Text {
+                                        text: block.marker;
+                                        min-width: 14px;
+                                        font-size: 14px;
+                                        color: #94a3b8;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: top;
+                                    }
+                                    StyledText {
+                                        text: block.text;
+                                        default-color: #e2e8f0;
+                                        default-font-size: 14px;
+                                        link-color: #38bdf8;
+                                        selectable: true;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+
+                        // How a reply was worked out, on one line (no container). While working:
+                        // pulsing dots, the current step and a timer. Afterwards: a summary you can
+                        // click to show or hide the steps.
+                        if m.role == "process": VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                Rectangle {
+                                    height: 22px;
+                                    width: line.preferred-width;
+                                    line := HorizontalLayout {
+                                        spacing: 8px;
+                                        if !m.done: ThinkingDots { tint: #fb923c; }
+                                        // Stopped by the user: a small square.
+                                        if m.stopped: VerticalLayout {
+                                            alignment: center;
+                                            Rectangle { width: 8px; height: 8px; border-radius: 2px; background: #94a3b8; }
+                                        }
+                                        if m.done && !m.stopped: Text {
+                                            text: "\u{E73E}"; // check mark
+                                            font-family: "Segoe MDL2 Assets";
+                                            font-size: 11px;
+                                            color: #4ade80;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: m.done ? m.text : root.status;
+                                            font-size: 13px;
+                                            color: m.done ? #94a3b8 : #e2e8f0;
+                                            vertical-alignment: center;
+                                        }
+                                        if !m.done: Text {
+                                            text: root.work-time;
+                                            font-size: 12px;
+                                            color: #64748b;
+                                            vertical-alignment: center;
+                                        }
+                                        if m.count > 0: Text {
+                                            text: m.open ? "\u{E70D}" : "\u{E76C}"; // chevron down / right
+                                            font-family: "Segoe MDL2 Assets";
+                                            font-size: 9px;
+                                            color: hover.has-hover ? #cbd5e1 : #64748b;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    hover := TouchArea {
+                                        enabled: m.count > 0;
+                                        mouse-cursor: m.count > 0 ? pointer : default;
+                                        clicked => { m.open = !m.open; }
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            if m.open && m.count > 0: HorizontalLayout {
+                                padding-left: 4px;
+                                spacing: 12px;
+                                Rectangle { width: 2px; border-radius: 1px; background: #1e293b; }
+                                Text { text: m.steps; wrap: word-wrap; font-size: 12px; color: #64748b; horizontal-stretch: 1; max-width: 700px; }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+
+                        // What the assistant is doing: one quiet line (older single-line rows).
+                        if m.role == "tool": Text {
+                            text: "›  " + m.text;
+                            font-size: 11px;
+                            color: #475569;
+                            overflow: elide;
+                        }
+
+                        if m.role == "skill": Text {
+                            text: "Using skill ·  " + m.text;
+                            font-size: 12px;
+                            color: #a78bfa;
+                            wrap: word-wrap;
+                        }
+
+                        if m.role == "error": HorizontalLayout {
+                            spacing: 10px;
+                            Rectangle { width: 3px; border-radius: 2px; background: #ef4444; }
+                            Text { text: m.text; wrap: word-wrap; font-size: 13px; color: #fca5a5; horizontal-stretch: 1; }
+                        }
+
+                        // Needs buttons, so it keeps a card.
+                        if m.role == "action": HorizontalLayout {
+                            Rectangle {
+                                max-width: 640px;
+                                background: #1c1407;
+                                border-radius: 10px;
+                                border-width: 1px;
+                                border-color: #b45309;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 8px;
+                                    Text { text: "Ready to delete"; font-size: 12px; font-weight: 700; color: #f59e0b; }
+                                    Text { text: m.text; wrap: word-wrap; font-size: 13px; color: #e2e8f0; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        Button {
+                                            text: "Delete files…";
+                                            primary: true;
+                                            enabled: root.action-pending;
+                                            clicked => { root.action(true); }
+                                        }
+                                        Button {
+                                            text: "Cancel";
+                                            enabled: root.action-pending;
+                                            clicked => { root.action(false); }
+                                        }
+                                    }
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                }
+
+                // Empty chat: a short welcome.
+                if root.messages.length == 0 && root.ai-ready: VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    Text { text: "How can I help with your PC?"; font-size: 22px; font-weight: 700; color: #f8fafc; horizontal-alignment: center; }
+                    Text { text: "Ask a question, or pick something below."; font-size: 13px; color: #64748b; horizontal-alignment: center; }
+                }
+            }
+
+            // Working on it: pulsing dots and what's happening right now.
+            // Quick actions: only in an empty chat, gone after the first message.
+            if root.ai-ready && root.messages.length == 0: HorizontalLayout {
+                spacing: 10px;
+                padding-bottom: 6px;
+                alignment: start;
+                Chip { text: "System health check"; enabled: !root.busy; clicked => { root.run-skill("health-report"); } }
+                Chip { text: "Why is my PC slow?"; enabled: !root.busy; clicked => { root.run-skill("startup-check"); } }
+                Chip { text: "Tidy my Desktop"; enabled: !root.busy; clicked => { root.run-skill("desktop-cleanup"); } }
+                Chip { text: "Tidy Downloads"; enabled: !root.busy; clicked => { root.run-skill("tidy-downloads"); } }
+            }
+
+            // Suggested next steps after each answer.
+            if root.ai-ready && root.messages.length > 0 && !root.busy && root.suggestions.length > 0: HorizontalLayout {
+                spacing: 10px;
+                padding-bottom: 6px;
+                alignment: start;
+                for s in root.suggestions: Chip { text: s; clicked => { root.send(s); } }
+            }
+
+            // Message box: full width, rounded like the buttons above it, with a ↵ button inside.
+            // Enter sends, like clicking ↵.
+            Rectangle {
+                height: 46px;
+                border-radius: 16px;
+                border-width: 1px;
+                border-color: input.has-focus ? #38bdf8 : #334155;
+                background: root.ai-ready ? #0b1220 : #070d18;
+                HorizontalLayout {
+                    padding-left: 16px;
                     padding-right: 8px;
-                    padding-top: 5px;
-                    padding-bottom: 5px;
+                    spacing: 8px;
                     Rectangle {
-                        border-radius: 10px;
-                        border-width: 1px;
-                        border-color: m.role == "error" ? #b91c1c : m.role == "skill" ? #6d28d9 : m.role == "action" ? #b45309 : #1e293b;
-                        background: m.role == "user" ? #1e3a8a
-                            : m.role == "action" ? #1c1407
-                            : m.role == "tool" ? #0b1220
-                            : m.role == "skill" ? #1e1638
-                            : m.role == "error" ? #450a0a
-                            : #0f172a;
-                        VerticalLayout {
-                            padding: 10px;
-                            spacing: 4px;
-                            Text {
-                                text: m.role == "user" ? "You"
-                                    : m.role == "tool" ? "Tool call"
-                                    : m.role == "skill" ? "Skill"
-                                    : m.role == "error" ? "Error"
-                                    : m.role == "action" ? "Ready to delete"
-                                    : "Assistant";
-                                font-size: 11px;
-                                font-weight: 700;
-                                color: m.role == "tool" || m.role == "action" ? #f59e0b : m.role == "skill" ? #a78bfa : #94a3b8;
-                            }
-                            Text {
-                                text: m.text;
-                                wrap: word-wrap;
-                                font-size: m.role == "tool" ? 12px : 14px;
-                                font-weight: m.role == "skill" ? 600 : 400;
-                                color: m.role == "tool" ? #94a3b8 : m.role == "skill" ? #ddd6fe : #e2e8f0;
-                            }
-                            if m.role == "action": HorizontalLayout {
-                                spacing: 8px;
-                                alignment: start;
-                                Button {
-                                    text: "Delete files…";
-                                    primary: true;
-                                    enabled: root.action-pending;
-                                    clicked => { root.action(true); }
+                        horizontal-stretch: 1;
+                        input := TextInput {
+                            width: 100%;
+                            height: 100%;
+                            vertical-alignment: center;
+                            single-line: true;
+                            font-size: 14px;
+                            color: #e2e8f0;
+                            selection-background-color: #1e40af;
+                            enabled: !root.busy && root.ai-ready;
+                            accepted => { root.submit(); }
+                        }
+                        // Placeholder (TextInput has none of its own).
+                        if input.text == "": Text {
+                            width: 100%;
+                            height: 100%;
+                            vertical-alignment: center;
+                            font-size: 14px;
+                            color: #475569;
+                            text: !root.ai-ready ? "The AI assistant is off. Everything else still works."
+                                : root.busy ? "Working on it…" : "Ask me to check, find, or organize something…";
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        // ↵ sends (bigger and bold once there's text). While a reply is being
+                        // worked on it becomes a plain ■ icon, which stops it. No circle behind either.
+                        send-btn := Rectangle {
+                            property <bool> can-send: !root.busy && root.ai-ready && input.text != "";
+                            property <bool> can-stop: root.busy && root.ai-ready;
+                            property <bool> active: self.can-send || self.can-stop;
+                            property <color> ink: !self.active ? #475569 : send-touch.has-hover ? #ffffff : #cbd5e1;
+                            width: 32px;
+                            height: 32px;
+                            send-touch := TouchArea {
+                                enabled: send-btn.active;
+                                mouse-cursor: send-btn.active ? pointer : default;
+                                clicked => {
+                                    if (send-btn.can-stop) {
+                                        root.stop();
+                                    } else {
+                                        root.submit();
+                                    }
                                 }
-                                Button {
-                                    text: "Cancel";
-                                    enabled: root.action-pending;
-                                    clicked => { root.action(false); }
-                                }
+                            }
+                            if send-btn.can-stop: Rectangle {
+                                width: 12px;
+                                height: 12px;
+                                border-radius: 2px;
+                                background: send-btn.ink;
+                            }
+                            // The icon font has no bold weight, so a second copy 0.8px to the right thickens it.
+                            if !send-btn.can-stop: Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "\u{E751}"; // return / enter key
+                                font-family: "Segoe MDL2 Assets";
+                                font-size: send-btn.can-send ? 19px : 15px;
+                                color: send-btn.can-send ? #f8fafc : send-btn.ink;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            if send-btn.can-send: Text {
+                                x: 0.8px;
+                                width: parent.width;
+                                height: parent.height;
+                                text: "\u{E751}";
+                                font-family: "Segoe MDL2 Assets";
+                                font-size: 19px;
+                                color: #f8fafc;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
                             }
                         }
                     }
                 }
             }
 
-            HorizontalLayout {
-                spacing: 8px;
-                input := LineEdit {
-                    placeholder-text: "Ask me to check, find, or organize something…";
-                    enabled: !root.busy;
-                    accepted(text) => { root.submit(); }
-                }
-                Button {
-                    text: root.busy ? "Working…" : "Send";
-                    primary: true;
-                    enabled: !root.busy && input.text != "";
-                    clicked => { root.submit(); }
-                }
-            }
-
-            Text { text: root.status; color: #64748b; font-size: 11px; }
+            if !root.busy: Text { text: root.status; color: #64748b; font-size: 11px; }
         }
 
         // ---- Tools (fixed header + tabs; each tab scrolls on its own) ---
@@ -691,7 +999,7 @@ export component AppWindow inherits Window {
                             alignment: center;
                             Button {
                                 text: "Run";
-                                enabled: s.enabled && !root.busy;
+                                enabled: s.enabled && !root.busy && root.ai-ready;
                                 clicked => { root.run-skill(s.id); }
                             }
                         }
@@ -919,6 +1227,49 @@ export component AppWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                     Button { text: "Deny"; clicked => { root.confirm(false); } }
                     Button { text: "Allow"; primary: true; clicked => { root.confirm(true); } }
+                }
+            }
+        }
+    }
+
+    // ---- No Claude CLI: continue without the AI assistant? ----------------
+    if root.auth-checked && !root.ai-ready && !root.ai-skipped && !root.confirm-visible: Rectangle {
+        background: #000000b0;
+        TouchArea { }
+        Rectangle {
+            width: 520px;
+            height: prompt-box.preferred-height + 36px;
+            background: #0f172a;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: #38bdf8;
+            prompt-box := VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                Text { text: "Claude isn't ready on this PC"; font-size: 16px; font-weight: 700; color: #f8fafc; }
+                Text { text: root.auth-text; wrap: word-wrap; color: #e2e8f0; font-size: 13px; }
+                Text {
+                    text: "Continue without the AI assistant? The chat will be turned off, but the System Monitor, Tools and About pages still work.";
+                    wrap: word-wrap;
+                    color: #94a3b8;
+                    font-size: 13px;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.auth-kind == "plan-none": Button {
+                        text: "How to install";
+                        clicked => { root.open-install-guide(); }
+                    }
+                    if root.auth-kind == "plan-none": Button {
+                        text: "Check again";
+                        clicked => { root.recheck(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: "Continue without AI";
+                        primary: true;
+                        clicked => { root.ai-skipped = true; root.page = "monitor"; }
+                    }
                 }
             }
         }

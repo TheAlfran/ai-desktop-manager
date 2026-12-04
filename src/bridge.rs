@@ -77,7 +77,8 @@ async fn serve_call(stream: TcpStream, ctx: &ToolCtx, lock: &Mutex<()>, expected
         Ok(text) => json!({ "ok": true, "text": text }),
         Err(e) => json!({ "ok": false, "text": format!("Error: {e:#}") }),
     };
-    ctx.ui.set_status("Thinking…");
+    // The status keeps showing this step until the next one starts (tools finish in milliseconds,
+    // so resetting it to "Thinking" here would hide every step).
     write.write_all(format!("{reply}\n").as_bytes()).await?;
     Ok(())
 }

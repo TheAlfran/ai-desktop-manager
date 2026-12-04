@@ -25,6 +25,8 @@ pub enum UiEvent {
     UserMessage(String),
     Confirm(bool),
     Reset,
+    /// The ■ button: stop the reply being worked on.
+    Stop,
     /// "Is it safe?" in the approval dialog.
     AskSafe,
     /// Delete (true) / Cancel (false) buttons on the chat's delete card.
@@ -174,7 +176,12 @@ fn main() -> anyhow::Result<()> {
                 return;
             }
             if let Some(ui) = weak.upgrade() {
+                if !ui.get_ai_ready() {
+                    return; // the AI assistant is off (no Claude CLI); the chat is disabled
+                }
+                ui_bridge::set_suggestions_now(&ui, Vec::new()); // the old suggestions no longer apply
                 ui_bridge::push_now(&ui, "user", &text);
+                ui_bridge::begin_process_now(&ui); // shows "working on it" until the reply is in
                 ui.set_busy(true);
             }
             let _ = tx.send(UiEvent::UserMessage(text));
@@ -243,8 +250,16 @@ fn main() -> anyhow::Result<()> {
                 if let Some(model) = ui.get_messages().as_any().downcast_ref::<VecModel<ChatMessage>>() {
                     model.set_vec(Vec::new());
                 }
+                ui_bridge::set_suggestions_now(&ui, Vec::new());
             }
             let _ = tx.send(UiEvent::Reset);
+        }
+    });
+
+    ui.on_stop({
+        let tx = tx.clone();
+        move || {
+            let _ = tx.send(UiEvent::Stop);
         }
     });
 
@@ -264,6 +279,10 @@ fn main() -> anyhow::Result<()> {
 
     // The monitor only does its heavier readings while its page is open.
     ui.on_monitor_visible(monitor::set_active);
+
+    ui.on_open_install_guide(|| {
+        let _ = open::that_detached("https://docs.claude.com/en/docs/claude-code/setup");
+    });
 
     ui.on_recheck({
         let tx = tx.clone();

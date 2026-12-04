@@ -128,13 +128,51 @@ pub fn announce(ctx: &ToolCtx, name: &str, input: &Value) {
     if name == "load_skill" {
         let id = input["id"].as_str().unwrap_or_default().trim();
         if let Some(skill) = crate::skills::list().into_iter().find(|s| s.id.eq_ignore_ascii_case(id) || s.name.eq_ignore_ascii_case(id)) {
-            ctx.ui.push("skill", format!("{}\n{}", skill.name, skill.description));
-            ctx.ui.set_status(format!("Using the {} skill…", skill.name));
+            ctx.ui.add_step(format!("Using the {} skill", skill.name));
+            ctx.ui.set_status(format!("Using the {} skill", skill.name));
             return;
         }
     }
-    ctx.ui.push("tool", format!("{name} {input}"));
-    ctx.ui.set_status(format!("Running {name}…"));
+    let label = activity(name);
+    let detail = tool_detail(input);
+    ctx.ui.add_step(if detail.is_empty() { label.to_string() } else { format!("{label} · {detail}") });
+    // The live line shows the step with just the last part of a path: "Searching for files · Downloads".
+    let short = Path::new(&detail).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(detail);
+    let short: String = short.chars().take(40).collect();
+    ctx.ui.set_status(if short.is_empty() { label.to_string() } else { format!("{label} · {short}") });
+}
+
+/// What a tool call means in plain words, for the chat and the "working on it" line.
+fn activity(name: &str) -> &'static str {
+    match name {
+        "get_known_folders" => "Finding your folders",
+        "get_system_info" => "Checking system info",
+        "list_processes" => "Checking running apps",
+        "list_directory" => "Looking through a folder",
+        "folder_size" => "Measuring folder sizes",
+        "search_files" => "Searching for files",
+        "find_duplicates" => "Looking for duplicate files",
+        "list_startup_items" => "Checking startup apps",
+        "find_app_leftovers" => "Checking an app and its leftovers",
+        "photo_dates" => "Reading photo dates",
+        "create_folder" => "Preparing a folder",
+        "move_path" => "Moving files",
+        "open_path" => "Opening a file",
+        "move_to_recycle_bin" => "Getting ready to delete",
+        _ => "Working",
+    }
+}
+
+/// The interesting argument of a tool call (a path, a name…), kept short.
+fn tool_detail(input: &Value) -> String {
+    let text = if let Some(paths) = input["paths"].as_array() {
+        format!("{} item(s)", paths.len())
+    } else if let (Some(from), Some(to)) = (input["from"].as_str(), input["to"].as_str()) {
+        format!("{from} → {to}")
+    } else {
+        ["path", "name", "query"].iter().find_map(|k| input[*k].as_str()).unwrap_or_default().to_string()
+    };
+    text.chars().take(120).collect()
 }
 
 pub async fn execute(name: &str, input: &Value, ctx: &ToolCtx) -> Result<String> {
@@ -925,7 +963,7 @@ async fn delete_card(ctx: &ToolCtx, text: String) -> Result<()> {
     *ctx.action.lock().unwrap() = Some(tx);
     ctx.ui.push("action", text);
     ctx.ui.set_action_pending(true);
-    ctx.ui.set_status("Waiting for you to click Delete…");
+    ctx.ui.set_status("Waiting for you to click Delete");
     let clicked = rx.await.unwrap_or(false);
     ctx.ui.set_action_pending(false);
     if clicked {
@@ -942,7 +980,7 @@ async fn confirm(ctx: &ToolCtx, text: String, review: String) -> Result<()> {
     *ctx.pending.lock().unwrap() = Some(tx);
     *ctx.review.lock().unwrap() = review;
     ctx.ui.show_confirm(text);
-    ctx.ui.set_status("Waiting for your approval…");
+    ctx.ui.set_status("Waiting for your approval");
     let approved = rx.await.unwrap_or(false);
     ctx.review.lock().unwrap().clear(); // a late answer to "Is it safe?" is dropped
     ctx.ui.hide_confirm();
