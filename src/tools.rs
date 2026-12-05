@@ -6,7 +6,7 @@ use crate::ui_bridge::Ui;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 use sysinfo::{Disks, ProcessesToUpdate, System};
 use tokio::sync::oneshot;
@@ -18,8 +18,15 @@ pub struct ToolCtx {
     pub pending: PendingConfirm,
     /// Answer to the chat's "Delete" card (button click), separate from the modal's answer.
     pub action: PendingConfirm,
-    /// Details of the change in the open dialog, for "Is it safe?". Empty when no dialog is open.
-    pub review: Mutex<String>,
+    /// Set when the dialog was closed with "Is it safe? Ask Claude" rather than Deny.
+    pub ask: AtomicBool,
+}
+
+/// How the approval dialog was closed (Deny is an error, so it isn't here).
+enum Answer {
+    Allow,
+    /// "Is it safe? Ask Claude": answer in the chat, then ask again.
+    AskClaude,
 }
 
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
@@ -179,13 +186,26 @@ pub async fn execute(name: &str, input: &Value, ctx: &ToolCtx) -> Result<String>
     if needs_approval(name) {
         // Check the safety rules first, then ask, then act.
         let change = plan_change(name, input).await?;
+        let card = if matches!(change, Change::Recycle { .. }) { "delete" } else { "change" };
         // Deleting is a two-step: a Delete button in the chat, then the yes/no dialog.
-        if matches!(change, Change::Recycle { .. }) {
-            delete_card(ctx, change.prompt()).await?;
+        if card == "delete" {
+            action_card(ctx, card, change.prompt()).await?;
         }
         // Small reads (names, sizes) for the dialog's "Is it safe?" option.
         let review = tokio::task::block_in_place(|| change.review_text());
-        confirm(ctx, change.prompt(), review).await?;
+        let mut asked = false;
+        loop {
+            match confirm(ctx, change.prompt(), asked).await? {
+                Answer::Allow => break,
+                Answer::AskClaude => {
+                    // Claude's answer goes in the chat; the user then clicks the card's button
+                    // again, which reopens the dialog (without the "Ask Claude" option this time).
+                    asked = true;
+                    safety_check_in_chat(ctx, &review).await;
+                    action_card(ctx, card, change.prompt()).await?;
+                }
+            }
+        }
         return change.apply().await;
     }
     match name {
@@ -956,38 +976,56 @@ fn photo_dates(folder: &Path) -> Result<String> {
     Ok(out)
 }
 
-/// Puts a card with Delete / Cancel buttons in the chat and waits for a click.
-/// Nothing is deleted until the user clicks Delete here *and* says Yes in the dialog.
-async fn delete_card(ctx: &ToolCtx, text: String) -> Result<()> {
+/// Puts a card in the chat (`kind` "delete": Delete files… / Cancel, "change": Continue… / Cancel)
+/// and waits for a click. Nothing is deleted until the user clicks here *and* says Allow in the dialog.
+async fn action_card(ctx: &ToolCtx, kind: &'static str, text: String) -> Result<()> {
     let (tx, rx) = oneshot::channel();
     *ctx.action.lock().unwrap() = Some(tx);
-    ctx.ui.push("action", text);
+    ctx.ui.push_action(kind, text);
     ctx.ui.set_action_pending(true);
-    ctx.ui.set_status("Waiting for you to click Delete");
+    ctx.ui.set_status(if kind == "delete" { "Waiting for you to click Delete" } else { "Waiting for you to click Continue" });
     let clicked = rx.await.unwrap_or(false);
     ctx.ui.set_action_pending(false);
+    ctx.ui.close_actions();
     if clicked {
         Ok(())
-    } else {
+    } else if kind == "delete" {
         bail!("The user cancelled the deletion.")
+    } else {
+        bail!("The user cancelled this action.")
     }
 }
 
 /// Shows the approval dialog and waits (asynchronously) for the user's answer.
-/// `review` is what Claude is told if the user clicks "Is it safe?" in the dialog.
-async fn confirm(ctx: &ToolCtx, text: String, review: String) -> Result<()> {
+/// `asked`: Claude already answered "Is it safe?" for this change, so the option is hidden.
+async fn confirm(ctx: &ToolCtx, text: String, asked: bool) -> Result<Answer> {
     let (tx, rx) = oneshot::channel();
     *ctx.pending.lock().unwrap() = Some(tx);
-    *ctx.review.lock().unwrap() = review;
-    ctx.ui.show_confirm(text);
+    ctx.ask.store(false, Ordering::SeqCst);
+    ctx.ui.show_confirm(text, asked);
     ctx.ui.set_status("Waiting for your approval");
     let approved = rx.await.unwrap_or(false);
-    ctx.review.lock().unwrap().clear(); // a late answer to "Is it safe?" is dropped
     ctx.ui.hide_confirm();
     if approved {
-        Ok(())
+        Ok(Answer::Allow)
+    } else if ctx.ask.swap(false, Ordering::SeqCst) {
+        Ok(Answer::AskClaude)
     } else {
         bail!("The user denied this action.")
+    }
+}
+
+/// Asks Claude (on the user's plan, no tools) whether the change looks safe, and puts the
+/// answer in the chat. `details` are the names, sizes and ages of what would change.
+async fn safety_check_in_chat(ctx: &ToolCtx, details: &str) {
+    ctx.ui.set_status("Asking Claude if it's safe…");
+    match crate::claude_code::safety_review(details).await {
+        Ok(answer) => {
+            let answer = answer.trim();
+            let (verdict, reasons) = answer.split_once('\n').unwrap_or((answer, ""));
+            ctx.ui.push("assistant", format!("**Is it safe? {}**\n\n{}", verdict.trim(), reasons.trim()));
+        }
+        Err(e) => ctx.ui.push("error", format!("Couldn't ask Claude: {e:#}")),
     }
 }
 

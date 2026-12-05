@@ -16,12 +16,14 @@ open = "5"
 dotenvy = "0.15"
 kamadak-exif = "0.6"
 trash = "5.4.0"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_Foundation"] }
 
 [build-dependencies]
 slint-build = "1"
+winresource = "0.1"
 
 [profile.release]
 lto = "fat"

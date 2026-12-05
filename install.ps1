@@ -44,6 +44,7 @@ $links = @($startLink) + $(if ($Desktop) { $deskLink } else { @() })
 foreach ($link in $links) {
     $s = $shell.CreateShortcut($link)
     $s.TargetPath = $exe
+    $s.IconLocation = "$exe,0"
     $s.WorkingDirectory = $installDir
     $s.Description = $name
     $s.Save()

@@ -1,80 +1,41 @@
-import { Button, LineEdit, ListView, ScrollView, Switch, TextEdit } from "std-widgets.slint";
+import { ListView, ScrollView, TextEdit } from "std-widgets.slint";
+
+// ---- Design tokens -----------------------------------------------------------
+// Dark navy palette: page #0D1321, sidebar #0A0F1A, wells #090E18, translucent white
+// cards and hairlines, sky-blue accent. Icons come from Segoe MDL2 Assets (built into Windows).
+global Theme {
+    out property <color> page: #0D1321;
+    out property <color> sidebar: #0A0F1A;
+    out property <color> well: #090E18;
+    out property <color> card: #ffffff08;        // white / 3%
+    out property <color> hover: #ffffff0a;       // white / 4%
+    out property <color> line: #ffffff12;        // white / 7%
+    out property <color> line-soft: #ffffff0f;   // white / 6%
+    out property <color> line-strong: #ffffff17; // white / 9%
+    out property <color> text: #f1f5f9;
+    out property <color> text2: #e2e8f0;
+    out property <color> text3: #cbd5e1;
+    out property <color> muted: #94a3b8;
+    out property <color> faint: #64748b;
+    out property <color> sky: #38bdf8;
+    out property <color> sky-strong: #0ea5e9;
+    out property <color> sky-soft: #7dd3fc;
+    out property <color> sky-pale: #bae6fd;
+    out property <color> ok: #34d399;
+    out property <color> ok-soft: #6ee7b7;
+    out property <color> warn: #fcd34d;
+    out property <color> warn-strong: #fbbf24;
+    out property <color> danger: #fb7185;
+    out property <color> danger-soft: #fda4af;
+    out property <color> indigo: #818cf8;
+    out property <string> icons: "Segoe MDL2 Assets";
+}
 
 export struct RuleInfo {
     id: string,
     title: string,
     text: string,
     enabled: bool,
-}
-
-// One tab in a tab bar: label, optional count pill, underline when selected.
-component TabItem inherits Rectangle {
-    in property <string> label;
-    in property <int> count: -1; // -1 = no count pill
-    in property <bool> selected;
-    callback clicked();
-    height: 36px;
-    width: row.preferred-width;
-    background: touch.has-hover && !root.selected ? #0b1220 : transparent;
-    border-radius: 6px;
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-    row := HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        spacing: 6px;
-        Text {
-            text: root.label;
-            font-size: 13px;
-            font-weight: root.selected ? 700 : 400;
-            color: root.selected ? #f8fafc : #94a3b8;
-            vertical-alignment: center;
-        }
-        if root.count >= 0: VerticalLayout {
-            alignment: center;
-            Rectangle {
-                height: 18px;
-                width: max(18px, num.preferred-width + 10px);
-                border-radius: 9px;
-                background: root.selected ? #0c4a6e : #1e293b;
-                num := Text {
-                    text: root.count;
-                    font-size: 10px;
-                    font-weight: 700;
-                    color: root.selected ? #7dd3fc : #94a3b8;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-        }
-    }
-    Rectangle {
-        y: parent.height - 2px;
-        height: 2px;
-        x: 8px;
-        width: parent.width - 16px;
-        border-radius: 1px;
-        background: root.selected ? #38bdf8 : transparent;
-    }
-}
-
-// Small square button showing a Segoe MDL2 Assets icon (built into Windows 10/11).
-component IconButton inherits Rectangle {
-    in property <string> icon;
-    in property <color> hover-color: #e2e8f0;
-    callback clicked();
-    width: 28px;
-    height: 28px;
-    border-radius: 6px;
-    background: touch.has-hover ? #1e293b : transparent;
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-    Text {
-        text: root.icon;
-        font-family: "Segoe MDL2 Assets";
-        font-size: 13px;
-        color: touch.has-hover ? root.hover-color : #94a3b8;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
 }
 
 // One piece of a formatted reply: a paragraph, or a list item with its bullet or number.
@@ -116,6 +77,7 @@ export struct ProcInfo {
     name: string,
     cpu: string,
     mem: string,
+    share: float, // 0..1, relative to the top row of its list
 }
 
 export struct ToolInfo {
@@ -133,104 +95,431 @@ export struct SkillInfo {
     enabled: bool,
 }
 
-component NavItem inherits Rectangle {
+// History page: one downloaded file or installed app.
+export struct HistoryItem {
+    name: string,
+    kind: string,
+    detail: string,
+    date: string,
+    path: string,     // downloads only: where it was saved
+    status: string,   // downloads only: "" (still there) | "moved" | "recycled" | "deleted"
+    source: string,   // downloads only: "Chrome · github.com"
+    location: string, // downloads only: where it is now ("" when gone)
+}
+
+// ---- Building blocks ---------------------------------------------------------
+
+// A Segoe MDL2 Assets glyph.
+component Icon inherits Text {
+    font-family: Theme.icons;
+    font-size: 14px;
+    color: Theme.muted;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+// Translucent card with a hairline border.
+component Card inherits Rectangle {
+    background: Theme.card;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.line;
+}
+
+// Darker inset panel used inside cards.
+component Well inherits Rectangle {
+    background: Theme.well;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.line-soft;
+}
+
+// Button. kind: "ghost" (default) | "primary" (solid sky) | "accent" (sky tint) | "danger" (rose tint).
+component Btn inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <color> icon-color: transparent; // transparent = same as the label
+    in property <string> kind: "ghost";
+    in property <bool> enabled: true;
+    in property <length> min-w: 0px;
+    callback clicked();
+    property <bool> hot: touch.has-hover && root.enabled;
+    property <color> ink: !root.enabled ? Theme.faint
+        : root.kind == "primary" ? #020617
+        : root.kind == "accent" ? Theme.sky-soft
+        : root.kind == "danger" ? Theme.danger-soft
+        : Theme.text2;
+    height: 32px;
+    width: max(root.min-w, row.preferred-width);
+    border-radius: 8px;
+    border-width: root.kind == "primary" ? 0px : 1px;
+    border-color: root.kind == "accent" ? #38bdf840 : root.kind == "danger" ? #fb718540 : #ffffff14;
+    background: !root.enabled ? (root.kind == "primary" ? #ffffff0f : #ffffff05)
+        : root.kind == "primary" ? (root.hot ? Theme.sky : Theme.sky-strong)
+        : root.kind == "accent" ? (root.hot ? #0ea5e940 : #0ea5e926)
+        : root.kind == "danger" ? (root.hot ? #f43f5e40 : #f43f5e26)
+        : (root.hot ? #ffffff17 : #ffffff0d);
+    animate background { duration: 120ms; }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    row := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        alignment: center;
+        if root.icon != "": Icon {
+            text: root.icon;
+            font-size: 12px;
+            color: root.icon-color == transparent || !root.enabled ? root.ink : root.icon-color;
+        }
+        Text {
+            text: root.text;
+            font-size: 12.5px;
+            font-weight: root.kind == "primary" ? 600 : 500;
+            color: root.ink;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Square icon-only button.
+component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <color> hover-color: Theme.text;
+    in property <color> hover-bg: #ffffff0f;
+    callback clicked();
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: touch.has-hover ? root.hover-bg : transparent;
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Icon {
+        width: parent.width;
+        height: parent.height;
+        text: root.icon;
+        font-size: 13px;
+        color: touch.has-hover ? root.hover-color : Theme.muted;
+    }
+}
+
+// On / off switch.
+component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 40px;
+    height: 24px;
+    border-radius: 12px;
+    background: root.checked ? Theme.sky-strong : #ffffff1f;
+    opacity: root.enabled ? 1 : 0.5;
+    animate background { duration: 150ms; }
+    Rectangle {
+        y: 2px;
+        x: root.checked ? 18px : 2px;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: #ffffff;
+        drop-shadow-blur: 2px;
+        drop-shadow-color: #00000040;
+        animate x { duration: 150ms; easing: ease-out; }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+// Single-line text field with an optional leading icon and a clear (×) button.
+component Field inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <string> icon;       // e.g. search; "" = none
+    in property <bool> clearable;
+    in property <length> font-size: 12.5px;
+    callback edited(string);
+    height: 32px;
+    border-radius: 8px;
+    background: Theme.well;
+    border-width: 1px;
+    border-color: input.has-focus ? #38bdf880 : #ffffff14;
+    HorizontalLayout {
+        padding-left: root.icon != "" ? 10px : 12px;
+        padding-right: 8px;
+        spacing: 8px;
+        if root.icon != "": Icon { text: root.icon; font-size: 12px; color: Theme.faint; width: 14px; }
+        Rectangle {
+            horizontal-stretch: 1;
+            input := TextInput {
+                width: 100%;
+                height: 100%;
+                text <=> root.text;
+                vertical-alignment: center;
+                single-line: true;
+                font-size: root.font-size;
+                color: Theme.text;
+                selection-background-color: #0369a1;
+                edited => { root.edited(self.text); }
+            }
+            if root.text == "": Text {
+                width: 100%;
+                height: 100%;
+                text: root.placeholder;
+                font-size: root.font-size;
+                color: Theme.faint;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        if root.clearable && root.text != "": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 20px;
+                height: 20px;
+                border-radius: 4px;
+                background: clear-touch.has-hover ? #ffffff14 : transparent;
+                clear-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.text = "";
+                        root.edited("");
+                    }
+                }
+                Icon { text: "\u{E711}"; font-size: 9px; color: Theme.muted; }
+            }
+        }
+    }
+}
+
+// Segmented control: a dark pill holding SegItems.
+component SegItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+    height: 36px;
+    width: label-text.preferred-width + 32px;
+    border-radius: 9px;
+    background: root.selected ? #ffffff1a : touch.has-hover ? #ffffff0a : transparent;
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    label-text := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        font-size: 13.5px;
+        font-weight: 500;
+        color: root.selected ? Theme.text : touch.has-hover ? Theme.text2 : Theme.muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component Segmented inherits Rectangle {
+    background: Theme.well;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.line-soft;
+    // Sized from its row, so the selected pill sits with equal space above and below.
+    height: seg-row.preferred-height;
+    width: seg-row.preferred-width;
+    seg-row := HorizontalLayout {
+        padding: 4px;
+        spacing: 4px;
+        @children
+    }
+}
+
+// Small filter chip ("All files", "Deleted", ...).
+component FilterChip inherits Rectangle {
     in property <string> label;
     in property <bool> selected;
     callback clicked();
     height: 32px;
-    border-radius: 6px;
-    background: root.selected ? #1e293b : touch.has-hover ? #111a2e : transparent;
-    touch := TouchArea { clicked => { root.clicked(); } }
-    HorizontalLayout {
-        padding-left: 10px;
-        spacing: 10px;
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 3px;
-                height: 14px;
-                border-radius: 2px;
-                background: root.selected ? #38bdf8 : transparent;
-            }
+    width: chip-text.preferred-width + 28px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.selected ? #38bdf840 : transparent;
+    background: root.selected ? #0ea5e926 : touch.has-hover ? Theme.hover : transparent;
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    chip-text := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        font-size: 13px;
+        font-weight: 500;
+        color: root.selected ? Theme.sky-soft : touch.has-hover ? Theme.text2 : Theme.muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Left navigation entry with an icon.
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> selected;
+    in property <string> badge;          // small text on the right ("430", "Low D:\")
+    in property <bool> badge-warn;       // amber, bold badge instead of a quiet count
+    in property <bool> collapsed;        // icon only (narrow sidebar)
+    callback clicked();
+    height: 42px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: root.selected ? #38bdf840 : transparent;
+    background: root.selected ? #0ea5e924 : touch.has-hover ? Theme.hover : transparent;
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    if root.collapsed: Icon {
+        text: root.icon;
+        font-size: 15px;
+        color: root.selected ? Theme.sky : Theme.faint;
+    }
+    // A dot on the icon carries a warning badge while collapsed.
+    if root.collapsed && root.badge-warn && root.badge != "": Rectangle {
+        x: parent.width / 2 + 6px;
+        y: 10px;
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
+        background: Theme.warn;
+    }
+    if !root.collapsed: HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        Icon {
+            text: root.icon;
+            width: 16px;
+            font-size: 15px;
+            color: root.selected ? Theme.sky : Theme.faint;
         }
         Text {
             text: root.label;
+            font-size: 14px;
+            font-weight: 500;
+            color: root.selected ? Theme.sky-pale : touch.has-hover ? Theme.text : Theme.text3;
             vertical-alignment: center;
-            font-size: 13px;
-            color: root.selected ? #f8fafc : #94a3b8;
-            font-weight: root.selected ? 700 : 400;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.badge != "" && root.badge-warn: Text {
+            text: root.badge;
+            font-size: 11.5px;
+            font-weight: 700;
+            color: Theme.warn;
+            vertical-alignment: center;
+        }
+        // Same font as the label (Consolas sat higher than the label text).
+        if root.badge != "" && !root.badge-warn: Text {
+            text: root.badge;
+            font-size: 12px;
+            color: Theme.faint;
+            vertical-alignment: center;
         }
     }
 }
 
-component SectionTitle inherits Text {
-    font-size: 12px;
-    font-weight: 700;
-    color: #94a3b8;
-}
-
-component Card inherits Rectangle {
-    background: #0f172a;
-    border-radius: 10px;
-    border-width: 1px;
-    border-color: #1e293b;
-}
-
-component Badge inherits Rectangle {
+// Small grey heading over a group of nav items ("Workspace", "System").
+component NavSection inherits Rectangle {
     in property <string> text;
-    in property <color> tint;
-    border-radius: 9px;
-    border-width: 1px;
-    border-color: root.tint;
-    height: 18px;
-    width: label.preferred-width + 16px;
-    label := Text {
+    height: 22px;
+    Text {
+        x: 6px;
+        width: parent.width - 6px;
         text: root.text;
-        color: root.tint;
-        font-size: 10px;
-        font-weight: 700;
+        font-size: 11.5px;
+        font-weight: 500;
+        color: Theme.faint;
         vertical-alignment: center;
-        horizontal-alignment: center;
     }
 }
 
-component Placeholder inherits Card {
+// Page title + one-line description.
+component PageHeader inherits VerticalLayout {
     in property <string> title;
-    in property <string> body;
-    border-color: #334155;
+    in property <string> subtitle;
+    spacing: 2px;
+    Text { text: root.title; font-size: 20px; font-weight: 600; color: Theme.text; }
+    if root.subtitle != "": Text { text: root.subtitle; font-size: 12.5px; color: Theme.muted; wrap: word-wrap; }
+}
+
+// Quick-start card in an empty chat.
+component StarterCard inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> read-only;
+    in property <bool> enabled: true;
+    callback clicked();
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: touch.has-hover && root.enabled ? #38bdf84d : Theme.line;
+    background: touch.has-hover && root.enabled ? #ffffff0f : Theme.card;
+    opacity: root.enabled ? 1 : 0.6;
+    animate background, border-color { duration: 150ms; }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
     VerticalLayout {
-        padding: 14px;
-        spacing: 6px;
+        padding: 16px;
+        spacing: 4px;
         HorizontalLayout {
-            spacing: 8px;
-            Text { text: root.title; color: #e2e8f0; font-size: 14px; font-weight: 700; vertical-alignment: center; }
-            Badge { text: "COMING SOON"; tint: #a78bfa; }
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 8px;
+                background: #0ea5e91f;
+                Icon { text: root.icon; font-size: 14px; color: Theme.sky; }
+            }
             Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.read-only ? "Read-only" : "Asks approval";
+                font-size: 11px;
+                font-weight: 500;
+                color: root.read-only ? Theme.ok : Theme.warn-strong;
+                vertical-alignment: center;
+            }
         }
-        Text { text: root.body; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
+        Rectangle { height: 8px; }
+        Text {
+            text: root.title;
+            font-size: 14px;
+            font-weight: 600;
+            color: touch.has-hover && root.enabled ? Theme.sky-pale : Theme.text;
+        }
+        Text { text: root.subtitle; font-size: 12.5px; color: Theme.muted; wrap: word-wrap; }
     }
 }
 
-// Small rounded button for quick actions and suggested next steps.
+// Rounded suggestion button under an answer.
 component Chip inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
     callback clicked();
     height: 32px;
-    width: min(label.preferred-width + 32px, 340px);
-    border-radius: 16px;
+    width: min(label.preferred-width + 28px, 340px);
+    border-radius: 8px;
     border-width: 1px;
-    border-color: !root.enabled ? #1e293b : touch.has-hover ? #38bdf8 : #334155;
-    background: root.enabled && touch.has-hover ? #0c4a6e : #0b1220;
+    border-color: !root.enabled ? Theme.line-soft : touch.has-hover ? #38bdf84d : Theme.line;
+    background: root.enabled && touch.has-hover ? #ffffff0f : Theme.card;
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
     label := Text {
+        width: parent.width;
+        height: parent.height;
         text: root.text;
-        font-size: 12px;
-        color: root.enabled ? #cbd5e1 : #475569;
+        font-size: 12.5px;
+        color: !root.enabled ? Theme.faint : touch.has-hover ? Theme.sky-pale : Theme.text3;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
@@ -239,7 +528,7 @@ component Chip inherits Rectangle {
 
 // Three softly pulsing dots: "working on it".
 component ThinkingDots inherits VerticalLayout {
-    in property <color> tint: #38bdf8;
+    in property <color> tint: Theme.sky;
     alignment: center;
     HorizontalLayout {
         spacing: 4px;
@@ -253,49 +542,147 @@ component ThinkingDots inherits VerticalLayout {
     }
 }
 
-component InfoRow inherits HorizontalLayout {
+// One label / value row of a table card.
+component TableRow inherits Rectangle {
     in property <string> label;
     in property <string> value;
-    spacing: 12px;
-    Text { text: root.label; width: 110px; color: #64748b; font-size: 13px; }
-    Text { text: root.value; color: #e2e8f0; font-size: 13px; wrap: word-wrap; horizontal-stretch: 1; }
+    in property <bool> last;
+    height: row.preferred-height;
+    row := HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 16px;
+        Text { text: root.label; width: 140px; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+        Text {
+            text: root.value;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 500;
+            wrap: word-wrap;
+            horizontal-alignment: right;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+    }
+    if !root.last: Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line-soft; }
 }
 
-component StatBar inherits VerticalLayout {
+// Pulsing placeholder block shown while data is still loading.
+component Skeleton inherits Rectangle {
+    border-radius: 4px;
+    background: #ffffff14;
+    opacity: 0.45 + 0.55 * (0.5 + 0.5 * sin(animation-tick() / 1.2s * 360deg));
+}
+
+// Half-circle gauge card for the Monitor page.
+component Gauge inherits Card {
+    in property <bool> loading;
     in property <string> label;
-    in property <float> value; // 0.0 ..= 1.0
-    in property <string> detail;
-    spacing: 4px;
-
-    HorizontalLayout {
-        Text { text: root.label; color: #cbd5e1; font-size: 12px; }
-        Text { text: root.detail; color: #94a3b8; font-size: 12px; horizontal-alignment: right; }
-    }
-
-    Rectangle {
-        height: 6px;
-        border-radius: 3px;
-        background: #1e293b;
+    in property <string> sublabel;
+    in property <string> icon;
+    in property <float> value;    // 0.0 ..= 1.0
+    in property <string> reading;  // big number in the arch
+    in property <string> footer;
+    in property <color> accent;
+    property <float> v: max(0.0, min(1.0, root.value));
+    // Arc from (24,86) over the top to (156,86), radius 66, in a 180×100 view box.
+    property <string> arc: "M 24 86 A 66 66 0 0 1 156 86";
+    VerticalLayout {
+        padding: 16px;
+        spacing: 6px;
+        alignment: start; // keep the arcs level across cards when one footer is longer
+        HorizontalLayout {
+            spacing: 6px;
+            Icon { text: root.icon; font-size: 13px; color: Theme.sky; width: 14px; }
+            Text { text: root.label; font-size: 12.5px; font-weight: 600; color: Theme.text2; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            Text { text: root.sublabel; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; overflow: elide; }
+        }
         Rectangle {
-            x: 0px;
-            width: parent.width * min(max(root.value, 0.0), 1.0);
-            height: parent.height;
-            border-radius: 3px;
-            background: root.value > 0.85 ? #f87171 : #38bdf8;
+            height: 108px;
+            property <length> gw: min(176px, self.width);
+            Path {
+                x: (parent.width - self.width) / 2;
+                y: 4px;
+                width: parent.gw;
+                height: parent.gw * 100 / 180;
+                viewbox-width: 180;
+                viewbox-height: 100;
+                stroke: #ffffff14;
+                stroke-width: 10px;
+                stroke-line-cap: round;
+                commands: root.arc;
+                opacity: root.loading ? 0.45 + 0.55 * (0.5 + 0.5 * sin(animation-tick() / 1.2s * 360deg)) : 1.0;
+            }
+            if root.v > 0.005: Path {
+                x: (parent.width - self.width) / 2;
+                y: 4px;
+                width: parent.gw;
+                height: parent.gw * 100 / 180;
+                viewbox-width: 180;
+                viewbox-height: 100;
+                stroke: root.accent;
+                stroke-width: 10px;
+                stroke-line-cap: round;
+                commands: "M 24 86 A 66 66 0 0 1 " + (90 - 66 * cos(root.v * 180deg)) + " " + (86 - 66 * sin(root.v * 180deg));
+            }
+            VerticalLayout {
+                y: parent.height - 62px;
+                height: 54px;
+                alignment: end;
+                spacing: 2px;
+                if !root.loading: Text {
+                    text: root.reading;
+                    font-size: root.reading.character-count <= 5 ? 26px : 14px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                }
+                if root.loading: HorizontalLayout {
+                    alignment: center;
+                    padding-bottom: 6px;
+                    Skeleton { width: 56px; height: 24px; border-radius: 6px; }
+                }
+                Text { text: root.loading ? "Measuring…" : "Utilization"; font-size: 11px; color: Theme.muted; horizontal-alignment: center; }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line-soft; }
+        if !root.loading: Text { text: root.footer; font-size: 11.5px; color: Theme.muted; overflow: elide; }
+        if root.loading: HorizontalLayout {
+            alignment: start;
+            padding-top: 1px;
+            padding-bottom: 2px;
+            Skeleton { width: 120px; height: 12px; }
         }
     }
 }
 
+// Coloured status word ("Read-only", "Asks approval", ...).
+component Tag inherits Text {
+    font-size: 11.5px;
+    font-weight: 500;
+    vertical-alignment: center;
+}
+
+// ---- Window ------------------------------------------------------------------
+
 export component AppWindow inherits Window {
     title: "AI Desktop Manager";
-    preferred-width: 1040px;
+    icon: @image-url("../assets/icon.png");
+    preferred-width: 1080px;
     preferred-height: 700px;
-    background: #020617;
+    min-width: 860px;
+    min-height: 560px;
+    background: Theme.page;
 
     in property <[ChatMessage]> messages;
     in property <bool> busy;
     in property <string> status: "Ready";
     in property <string> host-text;
+    in property <string> host-name: "This PC";
+    in property <string> host-os;
     in property <[string]> suggestions; // follow-up buttons shown after an answer
     in property <[MetricInfo]> mon-metrics;
     in property <string> mon-net-down;
@@ -306,15 +693,33 @@ export component AppWindow inherits Window {
     in property <[ProcInfo]> mon-top-mem;
     in property <string> mon-startup;
     callback monitor-visible(bool); // the Monitor page was opened / closed
+    in property <int> hist-total;           // sidebar badge on History: all downloads found
+    in property <string> account-initials: "PC";
+    in property <string> account-title;     // "Claude Pro"
+    in property <string> account-detail;    // email, or a short status
+    in-out property <bool> sidebar-collapsed;
+    // History: Rust keeps every row and hands over one filtered page of the open tab.
+    in property <[HistoryItem]> hist-rows;
+    in property <int> hist-downloads-count; // matches on each tab, for the tab labels
+    in property <int> hist-apps-count;
+    in property <int> hist-matches;         // matches on the open tab
+    in-out property <int> hist-page;        // 0-based; Rust clamps it
+    in property <int> hist-pages: 1;
+    in-out property <string> hist-query;
+    in-out property <string> hist-status: "all"; // Downloads: "all" | "here" | "moved" | "recycled" | "deleted"
+    in property <bool> hist-loading;
+    in-out property <string> hist-tab: "downloads"; // "downloads" | "apps"
+    callback history-refresh();
+    callback hist-view-changed(); // query, tab, status or page changed: Rust re-filters, no disk reads
+    callback history-show(string); // reveal a downloaded file in File Explorer
     in property <bool> confirm-visible;
     in property <string> confirm-text;
-    in property <string> confirm-note;       // Claude's answer to "Is it safe?"
-    in property <bool> confirm-asking;       // waiting for that answer
+    in property <bool> confirm-asked;        // "Is it safe?" was already answered (in the chat) for this change
     in property <bool> confirm-can-ask;      // offered only on the Claude plan backend
     callback ask-safe();
     in property <string> auth-kind: "none"; // "plan" | "plan-none" (Claude Code CLI) | "key" | "none" (API)
     in property <string> auth-text: "Looking for Claude Code…";
-    in-out property <string> page: "chat"; // "chat" | "tools" | "about"
+    in-out property <string> page: "chat"; // "chat" | "monitor" | "history" | "tools" | "about"
     in-out property <string> tools-tab: "tools"; // "tools" | "rules" | "skills" | "mcp"
     in property <[ToolInfo]> tools;
     in property <string> app-version;
@@ -353,7 +758,24 @@ export component AppWindow inherits Window {
     callback confirm(bool);
     callback clear-chat();
 
-    changed page => { root.monitor-visible(root.page == "monitor"); }
+    // Width of the chat column: messages, suggestions and the message box line up.
+
+    // UI-only state.
+    property <string> tool-filter: "all";  // Built-in tools: "all" | "read" | "approval"
+    property <bool> show-all-safety;        // Rules tab: full list of safety rules
+
+    // History: show page `p` of the current search, status and tab, from the top.
+    function hist-go(p: int) {
+        root.hist-page = p;
+        hist-dl-list.content-y = 0px;
+        hist-app-list.content-y = 0px;
+        root.hist-view-changed();
+    }
+
+    changed page => {
+        root.monitor-visible(root.page == "monitor");
+        if root.page == "history" { root.history-refresh(); }
+    }
 
     // Live "1m 40s" timer next to the current step while a reply is being worked out.
     property <duration> work-started;
@@ -380,44 +802,145 @@ export component AppWindow inherits Window {
     HorizontalLayout {
         // ---- Sidebar ---------------------------------------------------
         Rectangle {
-            width: 250px;
-            background: #0b1220;
+            width: root.sidebar-collapsed ? 76px : 244px;
+            animate width { duration: 160ms; easing: ease-out; }
+            background: Theme.sidebar;
+            clip: true;
+            Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line-soft; }
             VerticalLayout {
-                padding: 16px;
-                spacing: 14px;
+                padding-left: 18px;
+                padding-right: 18px;
+                padding-top: 16px;
+                padding-bottom: 0px;
+                spacing: 6px;
 
-                Text { text: "AI Desktop Manager"; font-size: 18px; font-weight: 700; color: #f8fafc; }
-                Text { text: root.host-text; font-size: 12px; color: #64748b; wrap: word-wrap; }
+                // This computer, and the collapse arrow.
+                HorizontalLayout {
+                    padding-left: root.sidebar-collapsed ? 0px : 4px;
+                    padding-bottom: 14px;
+                    spacing: 8px;
+                    if !root.sidebar-collapsed: VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Text { text: root.host-name; font-size: 16px; font-weight: 700; color: Theme.text; overflow: elide; vertical-alignment: center; }
+                            // Small tag saying what the name above is.
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 20px;
+                                    width: pc-tag.preferred-width + 16px;
+                                    border-radius: 6px;
+                                    background: #0ea5e91f;
+                                    border-width: 1px;
+                                    border-color: #38bdf84d;
+                                    // Lowercase text has no tall letters, so the box centre sits low:
+                                    // lift it 1px to look centred.
+                                    pc-tag := Text {
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height - 2px;
+                                        text: "pc name";
+                                        font-size: 11px;
+                                        font-weight: 500;
+                                        color: Theme.sky;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                        if root.host-os != "": Text { text: root.host-os; font-size: 12.5px; color: Theme.muted; overflow: elide; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            width: root.sidebar-collapsed ? 44px : 28px;
+                            height: 28px;
+                            icon: root.sidebar-collapsed ? "\u{E76C}" : "\u{E76B}"; // chevron right / left
+                            clicked => { root.sidebar-collapsed = !root.sidebar-collapsed; }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.line-soft; }
+                Rectangle { height: 10px; }
 
-                VerticalLayout {
-                    spacing: 2px;
-                    NavItem { label: "Chat"; selected: root.page == "chat"; clicked => { root.page = "chat"; } }
-                    NavItem { label: "Monitor"; selected: root.page == "monitor"; clicked => { root.page = "monitor"; } }
-                    NavItem { label: "Tools"; selected: root.page == "tools"; clicked => { root.page = "tools"; } }
-                    NavItem { label: "About"; selected: root.page == "about"; clicked => { root.page = "about"; } }
+                if !root.sidebar-collapsed: NavSection { text: "Workspace"; }
+                if root.sidebar-collapsed: Rectangle { height: 22px; }
+                NavItem { collapsed: root.sidebar-collapsed; label: "Chat"; icon: "\u{E8BD}"; selected: root.page == "chat"; clicked => { root.page = "chat"; } }
+                NavItem { collapsed: root.sidebar-collapsed; label: "Monitor"; icon: "\u{E9D2}"; selected: root.page == "monitor"; clicked => { root.page = "monitor"; } }
+                NavItem {
+                    collapsed: root.sidebar-collapsed;
+                    label: "History"; icon: "\u{E81C}";
+                    badge: root.hist-total > 0 ? "" + root.hist-total : "";
+                    selected: root.page == "history"; clicked => { root.page = "history"; }
                 }
 
+                Rectangle { height: 10px; }
+                if !root.sidebar-collapsed: NavSection { text: "System"; }
+                if root.sidebar-collapsed: Rectangle { height: 22px; }
+                NavItem {
+                    collapsed: root.sidebar-collapsed;
+                    label: "Tools & Safety"; icon: "\u{E90F}";
+                    badge: root.tools.length > 0 ? "" + root.tools.length : "";
+                    selected: root.page == "tools"; clicked => { root.page = "tools"; }
+                }
+                NavItem { collapsed: root.sidebar-collapsed; label: "About"; icon: "\u{E946}"; selected: root.page == "about"; clicked => { root.page = "about"; } }
 
                 Rectangle { vertical-stretch: 1; }
 
-                Text { text: "Account"; font-size: 12px; color: #94a3b8; font-weight: 700; }
-                Text {
-                    text: root.auth-text;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                    color: root.auth-kind == "none" || root.auth-kind == "plan-none" ? #fbbf24 : #4ade80;
-                }
-                if root.auth-kind == "plan-none": Button {
-                    text: "Check again";
-                    primary: true;
-                    enabled: !root.busy;
-                    clicked => { root.recheck(); }
-                }
-
-                if root.page == "chat": Button {
-                    text: "New conversation";
-                    enabled: !root.busy;
-                    clicked => { root.clear-chat(); }
+                // Account.
+                Rectangle { height: 1px; background: Theme.line-soft; }
+                HorizontalLayout {
+                    padding-top: 12px;
+                    padding-bottom: 14px;
+                    padding-left: root.sidebar-collapsed ? 6px : 2px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 32px;
+                            height: 32px;
+                            border-radius: 16px;
+                            property <bool> ok: root.auth-kind == "plan" || root.auth-kind == "key";
+                            background: self.ok ? #10b98126 : #f59e0b26;
+                            border-width: 1px;
+                            border-color: self.ok ? #34d39966 : #fbbf2466;
+                            Text {
+                                text: root.account-initials;
+                                font-size: 11.5px;
+                                font-weight: 700;
+                                color: parent.ok ? Theme.ok : Theme.warn;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    if !root.sidebar-collapsed: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: root.auth-checked ? root.account-title : "Looking for Claude…";
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Theme.text;
+                            overflow: elide;
+                        }
+                        if root.account-detail != "": Text { text: root.account-detail; font-size: 11.5px; color: Theme.muted; overflow: elide; }
+                        if root.auth-kind == "plan-none": HorizontalLayout {
+                            padding-top: 4px;
+                            alignment: start;
+                            Btn {
+                                text: "Check again";
+                                kind: "accent";
+                                enabled: !root.busy;
+                                clicked => { root.recheck(); }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -431,341 +954,431 @@ export component AppWindow inherits Window {
             width: parent.width;
             height: parent.height;
             visible: root.page == "chat";
-            padding-left: 22px;
-            padding-right: 22px;
-            padding-top: 14px;
-            padding-bottom: 12px;
+
+            // Header: title on the left, Reset chat on the right, a line under it.
+            HorizontalLayout {
+                height: 58px;
+                padding-left: 24px;
+                padding-right: 20px;
+                Text { text: "Assistant chat"; font-size: 15px; font-weight: 600; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    Btn {
+                        text: "Reset chat";
+                        icon: "\u{E72C}";
+                        icon-color: Theme.muted;
+                        enabled: !root.busy && root.messages.length > 0;
+                        clicked => { root.clear-chat(); }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.line-soft; }
+
+        VerticalLayout {
+            vertical-stretch: 1;
+            // Roomier sides on the empty welcome screen; back to the normal 24px once a chat starts.
+            padding-left: root.messages.length == 0 ? 72px : 24px;
+            padding-right: root.messages.length == 0 ? 72px : 24px;
+            padding-top: 16px;
+            padding-bottom: 16px;
             spacing: 10px;
 
             // Shown instead of a working chat when there's no Claude CLI (or it isn't signed in).
             if root.auth-checked && !root.ai-ready: Rectangle {
-                background: #1c1407;
-                border-radius: 10px;
+                background: #fbbf240d;
+                border-radius: 12px;
                 border-width: 1px;
-                border-color: #b45309;
-                height: ai-off.preferred-height + 24px;
+                border-color: #fbbf2440;
+                height: ai-off.preferred-height;
                 ai-off := VerticalLayout {
-                    padding: 12px;
+                    padding: 16px;
                     spacing: 8px;
-                    Text { text: "AI assistant is off"; font-size: 13px; font-weight: 700; color: #fbbf24; }
-                    Text { text: root.auth-text; wrap: word-wrap; font-size: 12px; color: #fde68a; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Icon { text: "\u{E7BA}"; font-size: 13px; color: Theme.warn-strong; width: 14px; }
+                        Text { text: "AI assistant is off"; font-size: 13.5px; font-weight: 600; color: Theme.warn; vertical-alignment: center; horizontal-stretch: 1; }
+                    }
+                    Text { text: root.auth-text; wrap: word-wrap; font-size: 12.5px; color: Theme.text3; }
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: start;
-                        if root.auth-kind == "plan-none": Button {
+                        if root.auth-kind == "plan-none": Btn {
                             text: "Check again";
-                            primary: true;
+                            kind: "primary";
                             enabled: !root.busy;
                             clicked => { root.recheck(); }
                         }
-                        if root.auth-kind == "plan-none": Button {
+                        if root.auth-kind == "plan-none": Btn {
                             text: "How to install";
                             clicked => { root.open-install-guide(); }
                         }
-                        Button { text: "Open Monitor"; clicked => { root.page = "monitor"; } }
+                        Btn { text: "Open Monitor"; clicked => { root.page = "monitor"; } }
                     }
                 }
             }
 
-            // Messages. Only what you type gets a bubble; replies are plain text on the page.
+            // Messages.
             Rectangle {
                 vertical-stretch: 1;
 
+                // 16px wider than the column, into the page margin, with the same 16px padding on
+                // the rows: the scrollbar runs in the margin instead of over the messages, and the
+                // messages still end where the message box ends.
                 list := ListView {
-                    width: parent.width;
+                    width: parent.width + 16px;
                     height: parent.height;
-                    for m in root.messages: VerticalLayout {
-                        padding-left: 6px;
-                        padding-right: 6px;
-                        padding-top: 7px;
-                        padding-bottom: 7px;
+                    for m in root.messages: HorizontalLayout {
+                        VerticalLayout {
+                            padding-left: 0px;
+                            padding-right: 16px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
 
-                        // You: a bubble on the right, never full width.
-                        if m.role == "user": HorizontalLayout {
-                            Rectangle { horizontal-stretch: 1; }
-                            Rectangle {
-                                max-width: max(240px, (root.width - 330px) * 0.78);
-                                background: #1e3a8a;
-                                border-radius: 16px;
-                                VerticalLayout {
-                                    padding-left: 14px;
-                                    padding-right: 14px;
-                                    padding-top: 9px;
-                                    padding-bottom: 9px;
-                                    Text { text: m.text; wrap: word-wrap; font-size: 14px; color: #eff6ff; }
-                                }
-                            }
-                        }
-
-                        // The assistant: formatted text (bold, bullets, numbered lists), no container,
-                        // with a gap between paragraphs and lists. The text can be selected and copied.
-                        if m.role == "assistant": HorizontalLayout {
-                            VerticalLayout {
-                                max-width: 780px;
-                                for block in m.blocks: HorizontalLayout {
-                                    padding-top: block.top;
-                                    padding-left: block.indent * 20px;
-                                    spacing: 8px;
-                                    // Bullet or number in its own column: wrapped lines line up with the text.
-                                    if block.marker != "": Text {
-                                        text: block.marker;
-                                        min-width: 14px;
-                                        font-size: 14px;
-                                        color: #94a3b8;
-                                        horizontal-alignment: right;
-                                        vertical-alignment: top;
-                                    }
-                                    StyledText {
-                                        text: block.text;
-                                        default-color: #e2e8f0;
-                                        default-font-size: 14px;
-                                        link-color: #38bdf8;
-                                        selectable: true;
-                                        horizontal-stretch: 1;
-                                    }
-                                }
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                        }
-
-                        // How a reply was worked out, on one line (no container). While working:
-                        // pulsing dots, the current step and a timer. Afterwards: a summary you can
-                        // click to show or hide the steps.
-                        if m.role == "process": VerticalLayout {
-                            spacing: 6px;
-                            HorizontalLayout {
+                            // You: a sky-tinted bubble on the right.
+                            if m.role == "user": HorizontalLayout {
+                                Rectangle { horizontal-stretch: 1; }
                                 Rectangle {
-                                    height: 22px;
-                                    width: line.preferred-width;
-                                    line := HorizontalLayout {
-                                        spacing: 8px;
-                                        if !m.done: ThinkingDots { tint: #fb923c; }
-                                        // Stopped by the user: a small square.
-                                        if m.stopped: VerticalLayout {
-                                            alignment: center;
-                                            Rectangle { width: 8px; height: 8px; border-radius: 2px; background: #94a3b8; }
-                                        }
-                                        if m.done && !m.stopped: Text {
-                                            text: "\u{E73E}"; // check mark
-                                            font-family: "Segoe MDL2 Assets";
-                                            font-size: 11px;
-                                            color: #4ade80;
-                                            vertical-alignment: center;
-                                        }
-                                        Text {
-                                            text: m.done ? m.text : root.status;
-                                            font-size: 13px;
-                                            color: m.done ? #94a3b8 : #e2e8f0;
-                                            vertical-alignment: center;
-                                        }
-                                        if !m.done: Text {
-                                            text: root.work-time;
-                                            font-size: 12px;
-                                            color: #64748b;
-                                            vertical-alignment: center;
-                                        }
-                                        if m.count > 0: Text {
-                                            text: m.open ? "\u{E70D}" : "\u{E76C}"; // chevron down / right
-                                            font-family: "Segoe MDL2 Assets";
-                                            font-size: 9px;
-                                            color: hover.has-hover ? #cbd5e1 : #64748b;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                    hover := TouchArea {
-                                        enabled: m.count > 0;
-                                        mouse-cursor: m.count > 0 ? pointer : default;
-                                        clicked => { m.open = !m.open; }
+                                    max-width: (root.width - 224px) * 0.7;
+                                    background: #0ea5e929;
+                                    border-width: 1px;
+                                    border-color: #38bdf840;
+                                    border-top-left-radius: 16px;
+                                    border-top-right-radius: 4px;
+                                    border-bottom-left-radius: 16px;
+                                    border-bottom-right-radius: 16px;
+                                    VerticalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 10px;
+                                        padding-bottom: 10px;
+                                        Text { text: m.text; wrap: word-wrap; font-size: 14px; color: Theme.text; }
                                     }
                                 }
-                                Rectangle { horizontal-stretch: 1; }
                             }
-                            if m.open && m.count > 0: HorizontalLayout {
-                                padding-left: 4px;
-                                spacing: 12px;
-                                Rectangle { width: 2px; border-radius: 1px; background: #1e293b; }
-                                Text { text: m.steps; wrap: word-wrap; font-size: 12px; color: #64748b; horizontal-stretch: 1; max-width: 700px; }
-                                Rectangle { horizontal-stretch: 1; }
-                            }
-                        }
 
-                        // What the assistant is doing: one quiet line (older single-line rows).
-                        if m.role == "tool": Text {
-                            text: "›  " + m.text;
-                            font-size: 11px;
-                            color: #475569;
-                            overflow: elide;
-                        }
-
-                        if m.role == "skill": Text {
-                            text: "Using skill ·  " + m.text;
-                            font-size: 12px;
-                            color: #a78bfa;
-                            wrap: word-wrap;
-                        }
-
-                        if m.role == "error": HorizontalLayout {
-                            spacing: 10px;
-                            Rectangle { width: 3px; border-radius: 2px; background: #ef4444; }
-                            Text { text: m.text; wrap: word-wrap; font-size: 13px; color: #fca5a5; horizontal-stretch: 1; }
-                        }
-
-                        // Needs buttons, so it keeps a card.
-                        if m.role == "action": HorizontalLayout {
-                            Rectangle {
-                                max-width: 640px;
-                                background: #1c1407;
-                                border-radius: 10px;
-                                border-width: 1px;
-                                border-color: #b45309;
+                            // The assistant: formatted text (bold, bullets, numbered lists) straight on the
+                            // page, no card around it. The text can be selected and copied.
+                            if m.role == "assistant": VerticalLayout {
                                 VerticalLayout {
+                                    padding-top: 4px;
+                                    padding-bottom: 4px;
+                                    for block in m.blocks: HorizontalLayout {
+                                        padding-top: block.top;
+                                        padding-left: block.indent * 20px;
+                                        spacing: 8px;
+                                        // Bullet or number in its own column: wrapped lines line up with the text.
+                                        if block.marker != "": Text {
+                                            text: block.marker;
+                                            min-width: 14px;
+                                            font-size: 14px;
+                                            color: Theme.faint;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: top;
+                                        }
+                                        StyledText {
+                                            text: block.text;
+                                            default-color: Theme.text2;
+                                            default-font-size: 14px;
+                                            link-color: Theme.sky;
+                                            selectable: true;
+                                            horizontal-stretch: 1;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // How a reply was worked out, on one line. While working: pulsing dots, the
+                            // current step and a timer. Afterwards: a summary that shows or hides the steps.
+                            if m.role == "process": VerticalLayout {
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    Rectangle {
+                                        height: 22px;
+                                        width: line.preferred-width;
+                                        line := HorizontalLayout {
+                                            spacing: 8px;
+                                            if !m.done: ThinkingDots { tint: Theme.sky; }
+                                            // Stopped by the user: a small square.
+                                            if m.stopped: VerticalLayout {
+                                                alignment: center;
+                                                Rectangle { width: 8px; height: 8px; border-radius: 2px; background: Theme.muted; }
+                                            }
+                                            if m.done && !m.stopped: Icon {
+                                                text: "\u{E9D5}"; // checklist / wrench-ish "checked with"
+                                                font-size: 12px;
+                                                color: Theme.sky;
+                                            }
+                                            Text {
+                                                text: m.done ? m.text : root.status;
+                                                font-size: 12.5px;
+                                                color: m.done ? Theme.muted : Theme.text2;
+                                                vertical-alignment: center;
+                                            }
+                                            if !m.done: Text {
+                                                text: root.work-time;
+                                                font-size: 12px;
+                                                color: Theme.faint;
+                                                vertical-alignment: center;
+                                            }
+                                            if m.count > 0: Icon {
+                                                text: m.open ? "\u{E70D}" : "\u{E76C}"; // chevron down / right
+                                                font-size: 9px;
+                                                color: hover.has-hover ? Theme.text3 : Theme.faint;
+                                            }
+                                        }
+                                        hover := TouchArea {
+                                            enabled: m.count > 0;
+                                            mouse-cursor: m.count > 0 ? pointer : default;
+                                            clicked => { m.open = !m.open; }
+                                        }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                if m.open && m.count > 0: HorizontalLayout {
+                                    padding-left: 5px;
+                                    spacing: 12px;
+                                    Rectangle { width: 2px; border-radius: 1px; background: Theme.line-strong; }
+                                    Text { text: m.steps; wrap: word-wrap; font-size: 12px; color: Theme.faint; font-family: "Consolas"; horizontal-stretch: 1; }
+                                }
+                            }
+
+                            // What the assistant is doing: one quiet line (older single-line rows).
+                            if m.role == "tool": Text {
+                                text: "›  " + m.text;
+                                font-size: 11px;
+                                color: Theme.faint;
+                                overflow: elide;
+                            }
+
+                            if m.role == "skill": HorizontalLayout {
+                                spacing: 6px;
+                                Icon { text: "\u{E945}"; font-size: 11px; color: Theme.indigo; width: 12px; }
+                                Text { text: "Using skill · " + m.text; font-size: 12px; color: #a5b4fc; wrap: word-wrap; horizontal-stretch: 1; }
+                            }
+
+                            if m.role == "error": Rectangle {
+                                background: #f43f5e14;
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: #fb718540;
+                                height: err-row.preferred-height;
+                                err-row := HorizontalLayout {
                                     padding: 12px;
+                                    spacing: 10px;
+                                    Icon { text: "\u{E783}"; font-size: 13px; color: Theme.danger; width: 14px; vertical-alignment: top; }
+                                    Text { text: m.text; wrap: word-wrap; font-size: 13px; color: Theme.danger-soft; horizontal-stretch: 1; }
+                                }
+                            }
+
+                            // Needs buttons, so it's an approval card.
+                            if m.role == "action": Rectangle {
+                                background: Theme.well;
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: #fbbf2440;
+                                height: act.preferred-height;
+                                act := VerticalLayout {
+                                    padding: 16px;
                                     spacing: 8px;
-                                    Text { text: "Ready to delete"; font-size: 12px; font-weight: 700; color: #f59e0b; }
-                                    Text { text: m.text; wrap: word-wrap; font-size: 13px; color: #e2e8f0; }
+                                    // `steps` says what the card is for: "delete" (Recycle Bin) or "change" (anything else).
+                                    property <bool> del: m.steps != "change";
                                     HorizontalLayout {
                                         spacing: 8px;
+                                        Icon { text: "\u{EA18}"; font-size: 14px; color: Theme.warn; width: 16px; }
+                                        Text {
+                                            text: (act.del ? "Ready to delete" : "Ready to continue") + (m.done ? " · answered" : " · approval required");
+                                            font-size: 12.5px; font-weight: 600; color: m.done ? Theme.muted : Theme.warn;
+                                            vertical-alignment: center; horizontal-stretch: 1;
+                                        }
+                                    }
+                                    Text { text: m.text; wrap: word-wrap; font-size: 13px; color: Theme.text2; font-family: "Consolas"; }
+                                    // Only the newest card is live; older ones keep their text but lose their buttons.
+                                    if !m.done: HorizontalLayout {
+                                        padding-top: 6px;
+                                        spacing: 10px;
                                         alignment: start;
-                                        Button {
-                                            text: "Delete files…";
-                                            primary: true;
+                                        Btn {
+                                            text: act.del ? "Delete files…" : "Continue…";
+                                            icon: act.del ? "\u{E74D}" : "\u{E73E}";
+                                            kind: act.del ? "danger" : "primary";
                                             enabled: root.action-pending;
                                             clicked => { root.action(true); }
                                         }
-                                        Button {
+                                        Btn {
                                             text: "Cancel";
+                                            icon: "\u{E711}";
                                             enabled: root.action-pending;
                                             clicked => { root.action(false); }
                                         }
                                     }
                                 }
                             }
-                            Rectangle { horizontal-stretch: 1; }
                         }
                     }
                 }
 
-                // Empty chat: a short welcome.
-                if root.messages.length == 0 && root.ai-ready: VerticalLayout {
-                    alignment: center;
-                    spacing: 6px;
-                    Text { text: "How can I help with your PC?"; font-size: 22px; font-weight: 700; color: #f8fafc; horizontal-alignment: center; }
-                    Text { text: "Ask a question, or pick something below."; font-size: 13px; color: #64748b; horizontal-alignment: center; }
+                // Empty chat: welcome and four quick starts.
+                if root.messages.length == 0 && root.ai-ready: HorizontalLayout {
+                    VerticalLayout {
+                        alignment: start; // near the header, not floating in the middle
+                        padding-top: 44px;
+                        spacing: 40px;
+                        VerticalLayout {
+                            spacing: 8px;
+                            Text { text: "How can I help with your PC?"; font-size: 24px; font-weight: 600; color: Theme.text; }
+                            Text {
+                                text: "Ask a question in plain English or pick a common task below. Read-only checks run straight away; file changes always ask your approval first.";
+                                font-size: 14px;
+                                color: Theme.muted;
+                                wrap: word-wrap;
+                            }
+                        }
+                        GridLayout {
+                            spacing: 12px;
+                            Row {
+                                StarterCard {
+                                    icon: "\u{E9D9}";
+                                    title: "System health check";
+                                    subtitle: "CPU, memory, disks, heavy apps and startup in one checkup";
+                                    read-only: true;
+                                    enabled: !root.busy;
+                                    clicked => { root.run-skill("health-report"); }
+                                }
+                                StarterCard {
+                                    icon: "\u{EC4A}";
+                                    title: "Why is my PC slow?";
+                                    subtitle: "Review startup apps and the heaviest running processes";
+                                    read-only: true;
+                                    enabled: !root.busy;
+                                    clicked => { root.run-skill("startup-check"); }
+                                }
+                            }
+                            Row {
+                                StarterCard {
+                                    icon: "\u{E7F4}";
+                                    title: "Tidy my Desktop";
+                                    subtitle: "Organize a cluttered Desktop into a few clear folders";
+                                    read-only: false;
+                                    enabled: !root.busy;
+                                    clicked => { root.run-skill("desktop-cleanup"); }
+                                }
+                                StarterCard {
+                                    icon: "\u{E896}";
+                                    title: "Tidy Downloads";
+                                    subtitle: "Sort Downloads into subfolders by type and age";
+                                    read-only: false;
+                                    enabled: !root.busy;
+                                    clicked => { root.run-skill("tidy-downloads"); }
+                                }
+                            }
+                        }
+                    }
                 }
-            }
-
-            // Working on it: pulsing dots and what's happening right now.
-            // Quick actions: only in an empty chat, gone after the first message.
-            if root.ai-ready && root.messages.length == 0: HorizontalLayout {
-                spacing: 10px;
-                padding-bottom: 6px;
-                alignment: start;
-                Chip { text: "System health check"; enabled: !root.busy; clicked => { root.run-skill("health-report"); } }
-                Chip { text: "Why is my PC slow?"; enabled: !root.busy; clicked => { root.run-skill("startup-check"); } }
-                Chip { text: "Tidy my Desktop"; enabled: !root.busy; clicked => { root.run-skill("desktop-cleanup"); } }
-                Chip { text: "Tidy Downloads"; enabled: !root.busy; clicked => { root.run-skill("tidy-downloads"); } }
             }
 
             // Suggested next steps after each answer.
             if root.ai-ready && root.messages.length > 0 && !root.busy && root.suggestions.length > 0: HorizontalLayout {
-                spacing: 10px;
-                padding-bottom: 6px;
+                spacing: 8px;
                 alignment: start;
                 for s in root.suggestions: Chip { text: s; clicked => { root.send(s); } }
             }
 
-            // Message box: full width, rounded like the buttons above it, with a ↵ button inside.
-            // Enter sends, like clicking ↵.
-            Rectangle {
-                height: 46px;
-                border-radius: 16px;
-                border-width: 1px;
-                border-color: input.has-focus ? #38bdf8 : #334155;
-                background: root.ai-ready ? #0b1220 : #070d18;
-                HorizontalLayout {
-                    padding-left: 16px;
-                    padding-right: 8px;
+            // Message box. Enter sends, like clicking the arrow; while working the arrow becomes ■ (stop).
+            HorizontalLayout {
+                VerticalLayout {
                     spacing: 8px;
                     Rectangle {
-                        horizontal-stretch: 1;
-                        input := TextInput {
-                            width: 100%;
-                            height: 100%;
-                            vertical-alignment: center;
-                            single-line: true;
-                            font-size: 14px;
-                            color: #e2e8f0;
-                            selection-background-color: #1e40af;
-                            enabled: !root.busy && root.ai-ready;
-                            accepted => { root.submit(); }
-                        }
-                        // Placeholder (TextInput has none of its own).
-                        if input.text == "": Text {
-                            width: 100%;
-                            height: 100%;
-                            vertical-alignment: center;
-                            font-size: 14px;
-                            color: #475569;
-                            text: !root.ai-ready ? "The AI assistant is off. Everything else still works."
-                                : root.busy ? "Working on it…" : "Ask me to check, find, or organize something…";
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        // ↵ sends (bigger and bold once there's text). While a reply is being
-                        // worked on it becomes a plain ■ icon, which stops it. No circle behind either.
-                        send-btn := Rectangle {
-                            property <bool> can-send: !root.busy && root.ai-ready && input.text != "";
-                            property <bool> can-stop: root.busy && root.ai-ready;
-                            property <bool> active: self.can-send || self.can-stop;
-                            property <color> ink: !self.active ? #475569 : send-touch.has-hover ? #ffffff : #cbd5e1;
-                            width: 32px;
-                            height: 32px;
-                            send-touch := TouchArea {
-                                enabled: send-btn.active;
-                                mouse-cursor: send-btn.active ? pointer : default;
-                                clicked => {
-                                    if (send-btn.can-stop) {
-                                        root.stop();
-                                    } else {
-                                        root.submit();
+                        height: 50px;
+                        border-radius: 12px;
+                        border-width: 1px;
+                        border-color: Theme.line-strong;
+                        background: root.ai-ready ? #121A2B : #0b111d;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 7px;
+                            spacing: 8px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                input := TextInput {
+                                    width: 100%;
+                                    height: 100%;
+                                    vertical-alignment: center;
+                                    single-line: true;
+                                    font-size: 13.5px;
+                                    color: Theme.text;
+                                    selection-background-color: #0369a1;
+                                    enabled: !root.busy && root.ai-ready;
+                                    accepted => { root.submit(); }
+                                }
+                                // Placeholder (TextInput has none of its own).
+                                if input.text == "": Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    vertical-alignment: center;
+                                    font-size: 13.5px;
+                                    color: Theme.faint;
+                                    overflow: elide;
+                                    text: !root.ai-ready ? "The AI assistant is off. Everything else still works."
+                                        : root.busy ? "Working on it…" : "Ask me to check disk space, explain a file, or organize a folder…";
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                // ↵ sends (bigger and brighter once there's text). While a reply is being
+                                // worked on it becomes a plain ■, which stops it. No box behind either.
+                                send-btn := Rectangle {
+                                    property <bool> can-send: !root.busy && root.ai-ready && input.text != "";
+                                    property <bool> can-stop: root.busy && root.ai-ready;
+                                    property <bool> active: self.can-send || self.can-stop;
+                                    property <color> ink: !self.active ? #475569 : send-touch.has-hover ? #ffffff : #cbd5e1;
+                                    width: 36px;
+                                    height: 36px;
+                                    send-touch := TouchArea {
+                                        enabled: send-btn.active;
+                                        mouse-cursor: send-btn.active ? pointer : default;
+                                        clicked => {
+                                            if (send-btn.can-stop) {
+                                                root.stop();
+                                            } else {
+                                                root.submit();
+                                            }
+                                        }
+                                    }
+                                    if send-btn.can-stop: Rectangle {
+                                        width: 12px;
+                                        height: 12px;
+                                        border-radius: 2px;
+                                        background: send-btn.ink;
+                                    }
+                                    if !send-btn.can-stop: Icon {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: "\u{E751}"; // return / enter key
+                                        font-size: send-btn.can-send ? 19px : 15px;
+                                        color: send-btn.can-send ? #f8fafc : send-btn.ink;
+                                    }
+                                    // The icon font has no bold weight, so a second copy 0.8px over thickens it.
+                                    if send-btn.can-send: Icon {
+                                        x: 0.8px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: "\u{E751}";
+                                        font-size: 19px;
+                                        color: #f8fafc;
                                     }
                                 }
                             }
-                            if send-btn.can-stop: Rectangle {
-                                width: 12px;
-                                height: 12px;
-                                border-radius: 2px;
-                                background: send-btn.ink;
-                            }
-                            // The icon font has no bold weight, so a second copy 0.8px to the right thickens it.
-                            if !send-btn.can-stop: Text {
-                                width: parent.width;
-                                height: parent.height;
-                                text: "\u{E751}"; // return / enter key
-                                font-family: "Segoe MDL2 Assets";
-                                font-size: send-btn.can-send ? 19px : 15px;
-                                color: send-btn.can-send ? #f8fafc : send-btn.ink;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                            if send-btn.can-send: Text {
-                                x: 0.8px;
-                                width: parent.width;
-                                height: parent.height;
-                                text: "\u{E751}";
-                                font-family: "Segoe MDL2 Assets";
-                                font-size: 19px;
-                                color: #f8fafc;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
                         }
+                    }
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        Text { text: root.busy ? "Working…" : root.status; color: Theme.faint; font-size: 11.5px; overflow: elide; horizontal-stretch: 1; }
+                        Text { text: "File changes always ask your approval"; color: Theme.faint; font-size: 11.5px; }
                     }
                 }
             }
-
-            if !root.busy: Text { text: root.status; color: #64748b; font-size: 11px; }
+        }
         }
 
         // ---- Tools (fixed header + tabs; each tab scrolls on its own) ---
@@ -774,137 +1387,35 @@ export component AppWindow inherits Window {
             height: parent.height;
             visible: root.page == "tools";
 
-            VerticalLayout {
-                // Keep the header at its natural height; the tab content gets the rest.
+            // Header
+            Rectangle {
                 vertical-stretch: 0;
-                padding: 24px;
-                padding-bottom: 0px;
-                spacing: 12px;
-                Text { text: "Tools"; font-size: 22px; font-weight: 700; color: #f8fafc; }
-                Text {
-                    text: "What Claude can use on this computer, and the rules it follows.";
-                    color: #94a3b8; font-size: 13px; wrap: word-wrap;
-                }
-                VerticalLayout {
-                    spacing: 0px;
+                height: tools-head.preferred-height;
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line-soft; }
+                tools-head := VerticalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 20px;
+                    padding-bottom: 16px;
+                    spacing: 14px;
+                    PageHeader {
+                        title: "Tools & Safety";
+                        subtitle: "What Claude can use on this PC, the rules it follows, and guided skills you can launch.";
+                    }
                     HorizontalLayout {
                         alignment: start;
-                        spacing: 4px;
-                        TabItem { label: "Built-in tools"; count: root.tools.length; selected: root.tools-tab == "tools"; clicked => { root.tools-tab = "tools"; } }
-                        TabItem { label: "Rules"; count: root.user-rules.length; selected: root.tools-tab == "rules"; clicked => { root.tools-tab = "rules"; } }
-                        TabItem { label: "Skills"; count: root.skills.length; selected: root.tools-tab == "skills"; clicked => { root.tools-tab = "skills"; } }
-                        TabItem { label: "MCP"; count: -1; selected: root.tools-tab == "mcp"; clicked => { root.tools-tab = "mcp"; } }
+                        Segmented {
+                            SegItem { label: "Built-in tools · " + root.tools.length; selected: root.tools-tab == "tools"; clicked => { root.tools-tab = "tools"; } }
+                            SegItem { label: "Rules · " + root.user-rules.length; selected: root.tools-tab == "rules"; clicked => { root.tools-tab = "rules"; } }
+                            SegItem { label: "Skills · " + root.skills.length; selected: root.tools-tab == "skills"; clicked => { root.tools-tab = "skills"; } }
+                            SegItem { label: "MCP"; selected: root.tools-tab == "mcp"; clicked => { root.tools-tab = "mcp"; } }
+                        }
                     }
-                    Rectangle { height: 1px; background: #1e293b; }
                 }
             }
 
             Rectangle {
             vertical-stretch: 1;
-
-            // ---- Rules tab ----
-            ScrollView {
-            width: parent.width;
-            height: parent.height;
-            content-width: self.visible-width;
-            visible: root.tools-tab == "rules";
-            VerticalLayout {
-                alignment: start;
-                padding: 24px;
-                spacing: 12px;
-
-                SectionTitle { text: "SAFETY RULES"; }
-                Card {
-                    border-color: #14532d;
-                    VerticalLayout {
-                        padding: 14px;
-                        spacing: 6px;
-                        Text {
-                            text: "Enforced by the app itself, so Claude can't skip them. They can't be turned off.";
-                            color: #4ade80; font-size: 12px; wrap: word-wrap;
-                        }
-                        for r in root.rules: Text { text: "• " + r; color: #cbd5e1; font-size: 13px; wrap: word-wrap; }
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
-                    SectionTitle { text: "MY RULES (\{root.user-rules.length})"; vertical-alignment: center; }
-                    Rectangle { horizontal-stretch: 1; }
-                    Button {
-                        text: "Add rule";
-                        clicked => {
-                            root.rule-edit-id = "";
-                            root.rule-edit-title = "";
-                            root.rule-edit-text = "";
-                            root.rule-editor-visible = true;
-                        }
-                    }
-                }
-                Text {
-                    text: "Your own instructions for Claude. Turned-on rules are followed in every chat. They can't loosen the safety rules above.";
-                    color: #64748b; font-size: 12px; wrap: word-wrap;
-                }
-                if root.user-rules.length == 0: Card {
-                    Text {
-                        text: "No rules yet. Click Add rule to create one.";
-                        color: #64748b; font-size: 12px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                    height: 56px;
-                }
-                for r in root.user-rules: Card {
-                    HorizontalLayout {
-                        padding: 12px;
-                        spacing: 10px;
-                        VerticalLayout {
-                            spacing: 4px;
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Text { text: r.title; font-size: 14px; font-weight: 700; color: r.enabled ? #e2e8f0 : #64748b; vertical-alignment: center; }
-                                Badge { text: r.enabled ? "ALWAYS" : "OFF"; tint: r.enabled ? #38bdf8 : #64748b; }
-                                Rectangle { horizontal-stretch: 1; }
-                            }
-                            Text { text: r.text; color: r.enabled ? #94a3b8 : #475569; font-size: 12px; wrap: word-wrap; }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            Switch {
-                                checked: r.enabled;
-                                toggled => { root.toggle-rule(r.id, self.checked); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                icon: "\u{E70F}"; // Edit
-                                clicked => {
-                                    root.rule-edit-id = r.id;
-                                    root.rule-edit-title = r.title;
-                                    root.rule-edit-text = r.text;
-                                    root.rule-editor-visible = true;
-                                }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                icon: "\u{E74D}"; // Delete
-                                hover-color: #f87171;
-                                clicked => {
-                                    root.rule-delete-title = r.title;
-                                    root.rule-delete-id = r.id;
-                                }
-                            }
-                        }
-                    }
-                }
-
-            }
-            }
 
             // ---- Built-in tools tab ----
             ScrollView {
@@ -914,30 +1425,212 @@ export component AppWindow inherits Window {
             visible: root.tools-tab == "tools";
             VerticalLayout {
                 alignment: start;
-                padding: 24px;
-                spacing: 12px;
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-top: 20px;
+                padding-bottom: 24px;
+                spacing: 16px;
 
-                Text {
-                    text: "The actions Claude can take on this PC. Read-only tools just look; the others always ask for your approval first.";
-                    color: #64748b; font-size: 12px; wrap: word-wrap;
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;                    FilterChip { label: "All tools"; selected: root.tool-filter == "all"; clicked => { root.tool-filter = "all"; } }
+                    FilterChip { label: "Read-only"; selected: root.tool-filter == "read"; clicked => { root.tool-filter = "read"; } }
+                    FilterChip { label: "Needs approval"; selected: root.tool-filter == "approval"; clicked => { root.tool-filter = "approval"; } }
                 }
-                for t in root.tools: Card {
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 4px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text { text: t.name; font-family: "Consolas"; font-size: 13px; color: #e2e8f0; vertical-alignment: center; }
-                            Rectangle { horizontal-stretch: 1; }
-                            Badge {
-                                text: t.needs-approval ? "NEEDS APPROVAL" : "READ-ONLY";
-                                tint: t.needs-approval ? #f59e0b : #4ade80;
+                VerticalLayout {
+                    spacing: 0px;
+                    for t in root.tools: VerticalLayout {
+                        if root.tool-filter == "all" || (root.tool-filter == "approval") == t.needs-approval: VerticalLayout {
+                            padding-bottom: 10px;
+                            Card {
+                                VerticalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    padding-top: 14px;
+                                    padding-bottom: 14px;
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: t.name; font-family: "Consolas"; font-size: 13px; font-weight: 600; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Tag {
+                                            text: t.needs-approval ? "Asks approval" : "Read-only";
+                                            color: t.needs-approval ? Theme.warn : Theme.ok;
+                                        }
+                                    }
+                                    Text { text: t.description; color: Theme.muted; font-size: 12.5px; wrap: word-wrap; }
+                                }
                             }
                         }
-                        Text { text: t.description; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
+                    }
+                }
+            }
+            }
+
+            // ---- Rules tab ----
+            ScrollView {
+            width: parent.width;
+            height: parent.height;
+            content-width: self.visible-width;
+            visible: root.tools-tab == "rules";
+            VerticalLayout {
+                alignment: start;
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-top: 20px;
+                padding-bottom: 24px;
+                spacing: 24px;
+
+                // Built-in safety rules (enforced by the app itself).
+                Rectangle {
+                    background: #10b9810d;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: #34d39933;
+                    height: safety.preferred-height;
+                    safety := VerticalLayout {
+                        padding: 16px;
+                        spacing: 12px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Icon { text: "\u{EA18}"; font-size: 14px; color: Theme.ok-soft; width: 16px; }
+                            Text { text: "Built-in safety rules (always enforced)"; font-size: 13.5px; font-weight: 600; color: Theme.ok-soft; vertical-alignment: center; horizontal-stretch: 1; }
+                            Rectangle {
+                                width: more.preferred-width;
+                                more-touch := TouchArea { mouse-cursor: pointer; clicked => { root.show-all-safety = !root.show-all-safety; } }
+                                more := HorizontalLayout {
+                                    spacing: 4px;
+                                    Text {
+                                        text: root.show-all-safety ? "Hide details" : "View all " + root.rules.length + " rules";
+                                        font-size: 12px;
+                                        font-weight: 500;
+                                        color: more-touch.has-hover ? #a7f3d0 : Theme.ok-soft;
+                                        vertical-alignment: center;
+                                    }
+                                    Icon { text: root.show-all-safety ? "\u{E70E}" : "\u{E70D}"; font-size: 9px; color: Theme.ok-soft; }
+                                }
+                            }
+                        }
+                        Text {
+                            text: "Enforced by the app itself, so Claude can't skip them, and they can't be turned off.";
+                            color: Theme.muted; font-size: 12px; wrap: word-wrap;
+                        }
+                        if !root.show-all-safety && root.rules.length >= 3: HorizontalLayout {
+                            spacing: 12px;
+                            for i in 3: Rectangle {
+                                horizontal-stretch: 1;
+                                background: #090E18bf;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: Theme.line-soft;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    Text { text: root.rules[i]; font-size: 12px; color: Theme.text3; wrap: word-wrap; }
+                                }
+                            }
+                        }
+                        if root.show-all-safety: VerticalLayout {
+                            spacing: 8px;
+                            Rectangle { height: 1px; background: #34d39926; }
+                            for r in root.rules: HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: "•"; color: Theme.ok; font-size: 12px; }
+                                Text { text: r; color: Theme.text3; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; }
+                            }
+                        }
                     }
                 }
 
+                // The user's own rules.
+                VerticalLayout {
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text { text: "My rules (" + root.user-rules.length + ")"; font-size: 14px; font-weight: 600; color: Theme.text; }
+                            Text {
+                                text: "Your own instructions, followed in every chat while turned on. They can't loosen the safety rules above.";
+                                color: Theme.muted; font-size: 12px; wrap: word-wrap;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Btn {
+                                text: "Add rule";
+                                icon: "\u{E710}";
+                                kind: "primary";
+                                clicked => {
+                                    root.rule-edit-id = "";
+                                    root.rule-edit-title = "";
+                                    root.rule-edit-text = "";
+                                    root.rule-editor-visible = true;
+                                }
+                            }
+                        }
+                    }
+                    if root.user-rules.length == 0: Card {
+                        height: 64px;
+                        Text {
+                            text: "No rules yet. Click Add rule to create one.";
+                            color: Theme.faint; font-size: 12.5px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    for r in root.user-rules: Card {
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 12px;
+                            padding-top: 14px;
+                            padding-bottom: 14px;
+                            spacing: 8px;
+                            VerticalLayout {
+                                spacing: 4px;
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: r.title; font-size: 13.5px; font-weight: 600; color: r.enabled ? Theme.text : Theme.muted; vertical-alignment: center; }
+                                    Tag { text: r.enabled ? "· Always active" : "· Off"; font-size: 11px; color: r.enabled ? Theme.sky : Theme.faint; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                Text { text: r.text; color: r.enabled ? Theme.muted : Theme.faint; font-size: 12.5px; wrap: word-wrap; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Toggle {
+                                    checked: r.enabled;
+                                    toggled(on) => { root.toggle-rule(r.id, on); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: "\u{E70F}"; // Edit
+                                    clicked => {
+                                        root.rule-edit-id = r.id;
+                                        root.rule-edit-title = r.title;
+                                        root.rule-edit-text = r.text;
+                                        root.rule-editor-visible = true;
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: "\u{E74D}"; // Delete
+                                    hover-color: Theme.danger-soft;
+                                    hover-bg: #f43f5e26;
+                                    clicked => {
+                                        root.rule-delete-title = r.title;
+                                        root.rule-delete-id = r.id;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             }
 
@@ -949,70 +1642,84 @@ export component AppWindow inherits Window {
             visible: root.tools-tab == "skills";
             VerticalLayout {
                 alignment: start;
-                padding: 24px;
-                spacing: 12px;
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-top: 20px;
+                padding-bottom: 24px;
+                spacing: 16px;
 
                 HorizontalLayout {
-                    spacing: 8px;
-                    SectionTitle { text: "AI SKILLS (\{root.skills.length})"; vertical-alignment: center; }
-                    Rectangle { horizontal-stretch: 1; }
-                    Button { text: "Open skills folder"; clicked => { root.open-skills-folder(); } }
-                    Button { text: "Reload"; clicked => { root.reload-skills(); } }
+                    spacing: 12px;
+                    Text {
+                        text: "Step-by-step guides Claude follows for common jobs. Edit or add .md files in the skills folder, then click Reload.";
+                        color: Theme.muted; font-size: 12.5px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Btn { text: "Open folder"; icon: "\u{ED25}"; icon-color: Theme.muted; clicked => { root.open-skills-folder(); } }
+                            Btn { text: "Reload"; icon: "\u{E72C}"; icon-color: Theme.muted; clicked => { root.reload-skills(); } }
+                        }
+                    }
                 }
-                Text {
-                    text: "Step-by-step guides Claude follows for common jobs. Turned-on skills are offered to Claude, and Run starts one in the chat. Edit or add .md files in " + root.skills-folder + ", then click Reload.";
-                    color: #64748b; font-size: 12px; wrap: word-wrap;
-                }
-                for s in root.skills: Card {
-                    HorizontalLayout {
-                        padding: 12px;
-                        spacing: 12px;
-                        VerticalLayout {
-                            spacing: 4px;
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Text { text: s.name; font-size: 14px; font-weight: 700; color: s.enabled ? #e2e8f0 : #64748b; vertical-alignment: center; }
-                                Badge {
-                                    text: s.changes == "none" ? "READ-ONLY"
-                                        : s.changes == "moves" ? "MOVES FILES"
-                                        : s.changes == "deletes" ? "CAN DELETE"
-                                        : "NOT SET";
-                                    tint: s.changes == "none" ? #4ade80
-                                        : s.changes == "moves" ? #f59e0b
-                                        : s.changes == "deletes" ? #f87171
-                                        : #64748b;
+                VerticalLayout {
+                    spacing: 10px;
+                    for s in root.skills: Card {
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            padding-top: 14px;
+                            padding-bottom: 14px;
+                            spacing: 16px;
+                            VerticalLayout {
+                                spacing: 4px;
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: s.name; font-size: 13.5px; font-weight: 600; color: s.enabled ? Theme.text : Theme.muted; vertical-alignment: center; }
+                                    Tag {
+                                        text: s.changes == "none" ? "· Read-only"
+                                            : s.changes == "moves" ? "· Asks approval"
+                                            : s.changes == "deletes" ? "· Can delete"
+                                            : "· Not set";
+                                        color: s.changes == "none" ? Theme.ok
+                                            : s.changes == "moves" ? Theme.warn
+                                            : s.changes == "deletes" ? Theme.danger
+                                            : Theme.faint;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
                                 }
-                                Rectangle { horizontal-stretch: 1; }
+                                Text { text: s.description; color: Theme.muted; font-size: 12.5px; wrap: word-wrap; }
+                                if s.tools != "": Text {
+                                    text: "Uses: " + s.tools;
+                                    color: Theme.faint;
+                                    font-size: 11px;
+                                    font-family: "Consolas";
+                                    overflow: elide;
+                                }
                             }
-                            Text { text: s.description; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
-                            if s.tools != "": Text {
-                                text: "Uses: " + s.tools;
-                                color: #64748b;
-                                font-size: 11px;
-                                font-family: "Consolas";
-                                wrap: word-wrap;
+                            VerticalLayout {
+                                alignment: center;
+                                Btn {
+                                    text: "Run";
+                                    icon: "\u{E768}";
+                                    kind: "accent";
+                                    enabled: s.enabled && !root.busy && root.ai-ready;
+                                    clicked => { root.run-skill(s.id); }
+                                }
                             }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            Button {
-                                text: "Run";
-                                enabled: s.enabled && !root.busy && root.ai-ready;
-                                clicked => { root.run-skill(s.id); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            Switch {
-                                checked: s.enabled;
-                                toggled => { root.toggle-skill(s.id, self.checked); }
+                            VerticalLayout {
+                                alignment: center;
+                                Toggle {
+                                    checked: s.enabled;
+                                    toggled(on) => { root.toggle-skill(s.id, on); }
+                                }
                             }
                         }
                     }
                 }
-
             }
             }
 
@@ -1024,12 +1731,25 @@ export component AppWindow inherits Window {
             visible: root.tools-tab == "mcp";
             VerticalLayout {
                 alignment: start;
-                padding: 24px;
-                spacing: 12px;
-
-                Placeholder {
-                    title: "MCP servers";
-                    body: "Connect extra tools through the Model Context Protocol, such as file search, a calendar or a browser. Connected servers and their tools will be listed here.";
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-top: 20px;
+                padding-bottom: 24px;
+                Card {
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "MCP servers"; font-size: 15px; font-weight: 600; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                            Icon { text: "\u{E72E}"; font-size: 12px; color: Theme.sky-soft; width: 14px; }
+                            Text { text: "Coming soon"; font-size: 12px; font-weight: 500; color: Theme.sky-soft; vertical-alignment: center; }
+                        }
+                        Text {
+                            text: "Connect extra tools through the Model Context Protocol, such as file search, a calendar or a browser. Connected servers and their tools will be listed here, and the built-in safety rules still apply.";
+                            color: Theme.muted; font-size: 13px; wrap: word-wrap;
+                        }
+                    }
                 }
             }
             }
@@ -1042,95 +1762,512 @@ export component AppWindow inherits Window {
             content-width: self.visible-width;
             height: parent.height;
             visible: root.page == "monitor";
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-top: 20px;
+                padding-bottom: 24px;
             VerticalLayout {
                 alignment: start;
-                padding: 24px;
-                spacing: 14px;
+                horizontal-stretch: 1;
+                spacing: 16px;
 
-                Text { text: "System Monitor"; font-size: 22px; font-weight: 700; color: #f8fafc; }
-                Text {
-                    text: "Live numbers, refreshed every 2 seconds while this page is open.";
-                    color: #94a3b8; font-size: 13px;
+                PageHeader {
+                    title: "System Monitor";
+                    subtitle: "Live numbers, refreshed every 2 seconds while this page is open.";
                 }
 
+                // CPU, memory and GPU gauges.
                 HorizontalLayout {
-                    spacing: 12px;
-                    for m in root.mon-metrics: Card {
+                    spacing: 14px;
+                    for m in root.mon-metrics: Gauge {
                         horizontal-stretch: 1;
-                        VerticalLayout {
-                            padding: 14px;
-                            spacing: 8px;
-                            alignment: start;
-                            StatBar { label: m.label; value: m.value; detail: m.detail; }
-                            Text { text: m.sub; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
-                        }
+                        preferred-width: 200px; // same base width, so the three cards come out equal
+                        label: m.label;
+                        icon: m.label == "CPU" ? "\u{E950}" : m.label == "Memory" ? "\u{E964}" : "\u{E7F4}";
+                        sublabel: m.label == "CPU" ? "System load" : m.label == "Memory" ? "RAM" : "Graphics";
+                        value: m.value;
+                        reading: m.detail;
+                        footer: m.sub;
+                        accent: m.label == "CPU" ? Theme.sky : m.label == "Memory" ? Theme.indigo : Theme.ok;
+                    }
+                    // Placeholders until the first sample arrives.
+                    for g in (root.mon-metrics.length == 0 ? [
+                        { label: "CPU", sub: "System load", icon: "\u{E950}" },
+                        { label: "Memory", sub: "RAM", icon: "\u{E964}" },
+                        { label: "GPU", sub: "Graphics", icon: "\u{E7F4}" },
+                    ] : []): Gauge {
+                        horizontal-stretch: 1;
+                        preferred-width: 200px;
+                        loading: true;
+                        label: g.label;
+                        sublabel: g.sub;
+                        icon: g.icon;
+                        value: 0;
                     }
                 }
 
+                // Storage drives and network.
                 HorizontalLayout {
-                    spacing: 12px;
+                    spacing: 14px;
                     Card {
-                        horizontal-stretch: 1;
+                        horizontal-stretch: 7;
                         VerticalLayout {
-                            padding: 14px;
-                            spacing: 8px;
+                            padding: 16px;
+                            spacing: 14px;
                             alignment: start;
-                            SectionTitle { text: "NETWORK"; }
-                            InfoRow { label: "Download"; value: root.mon-net-down; }
-                            InfoRow { label: "Upload"; value: root.mon-net-up; }
-                        }
-                    }
-                    Card {
-                        horizontal-stretch: 2;
-                        VerticalLayout {
-                            padding: 14px;
-                            spacing: 8px;
-                            alignment: start;
-                            SectionTitle { text: "DISKS"; }
-                            for d in root.mon-disks: StatBar { label: d.name; value: d.value; detail: d.detail; }
-                            SectionTitle { text: "HEALTH"; }
-                            for h in root.mon-health: Text { text: h; color: #cbd5e1; font-size: 12px; wrap: word-wrap; }
-                        }
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 12px;
-                    Card {
-                        horizontal-stretch: 1;
-                        VerticalLayout {
-                            padding: 14px;
-                            spacing: 6px;
-                            alignment: start;
-                            SectionTitle { text: "TOP APPS BY CPU"; }
-                            for p in root.mon-top-cpu: HorizontalLayout {
-                                spacing: 8px;
-                                Text { text: p.name; color: #e2e8f0; font-size: 12px; overflow: elide; horizontal-stretch: 1; }
-                                Text { text: p.cpu; color: #38bdf8; font-size: 12px; width: 56px; horizontal-alignment: right; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Icon { text: "\u{EDA2}"; font-size: 13px; color: Theme.sky; width: 14px; }
+                                Text { text: "Storage drives"; font-size: 12.5px; font-weight: 600; color: Theme.text2; vertical-alignment: center; horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                for d in root.mon-disks: Rectangle {
+                                    horizontal-stretch: 1;
+                                    property <bool> low: d.value > 0.85;
+                                    border-radius: 12px;
+                                    border-width: 1px;
+                                    background: self.low ? #f43f5e0d : Theme.well;
+                                    border-color: self.low ? #fb718540 : Theme.line-soft;
+                                    VerticalLayout {
+                                        padding: 14px;
+                                        spacing: 10px;
+                                        alignment: start; // keep rows level across cards when one has a warning line
+                                        HorizontalLayout {
+                                            Text { text: d.name; font-family: "Consolas"; font-size: 14px; font-weight: 600; color: Theme.text; overflow: elide; horizontal-stretch: 1; }
+                                            Text {
+                                                text: round(d.value * 100) + "% used";
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                color: d.value > 0.85 ? Theme.danger-soft : Theme.sky-soft;
+                                            }
+                                        }
+                                        Rectangle {
+                                            height: 8px;
+                                            border-radius: 4px;
+                                            background: #ffffff12;
+                                            Rectangle {
+                                                x: 0px;
+                                                width: parent.width * max(0.0, min(1.0, d.value));
+                                                height: parent.height;
+                                                border-radius: 4px;
+                                                background: d.value > 0.85 ? Theme.danger : Theme.sky;
+                                            }
+                                        }
+                                        Text { text: d.detail; font-size: 11.5px; color: Theme.text3; wrap: word-wrap; }
+                                        if d.value > 0.85: HorizontalLayout {
+                                            spacing: 4px;
+                                            Icon { text: "\u{E7BA}"; font-size: 10px; color: Theme.warn; width: 12px; }
+                                            Text { text: "Low disk space"; font-size: 11px; font-weight: 500; color: Theme.warn; horizontal-stretch: 1; }
+                                        }
+                                    }
+                                }
+                                // Placeholders until the drives are read.
+                                for i in (root.mon-disks.length == 0 ? 2 : 0): Rectangle {
+                                    horizontal-stretch: 1;
+                                    border-radius: 12px;
+                                    border-width: 1px;
+                                    background: Theme.well;
+                                    border-color: Theme.line-soft;
+                                    VerticalLayout {
+                                        padding: 14px;
+                                        spacing: 12px;
+                                        HorizontalLayout {
+                                            Skeleton { width: 34px; height: 14px; }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            Skeleton { width: 64px; height: 12px; }
+                                        }
+                                        Skeleton { height: 8px; }
+                                        HorizontalLayout {
+                                            Skeleton { width: 140px; height: 11px; }
+                                            Rectangle { horizontal-stretch: 1; }
+                                        }
+                                    }
+                                }
+                            }
+                            if root.mon-health.length > 0: VerticalLayout {
+                                spacing: 6px;
+                                Rectangle { height: 1px; background: Theme.line-soft; }
+                                for h in root.mon-health: Text { text: h; color: Theme.muted; font-size: 11.5px; wrap: word-wrap; }
                             }
                         }
                     }
                     Card {
-                        horizontal-stretch: 1;
+                        horizontal-stretch: 5;
                         VerticalLayout {
-                            padding: 14px;
-                            spacing: 6px;
+                            padding: 16px;
+                            spacing: 12px;
                             alignment: start;
-                            SectionTitle { text: "TOP APPS BY MEMORY"; }
-                            for p in root.mon-top-mem: HorizontalLayout {
-                                spacing: 8px;
-                                Text { text: p.name; color: #e2e8f0; font-size: 12px; overflow: elide; horizontal-stretch: 1; }
-                                Text { text: p.mem; color: #38bdf8; font-size: 12px; width: 72px; horizontal-alignment: right; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Icon { text: "\u{E839}"; font-size: 13px; color: Theme.sky; width: 14px; }
+                                Text { text: "Network activity"; font-size: 12.5px; font-weight: 600; color: Theme.text2; vertical-alignment: center; horizontal-stretch: 1; }
+                            }
+                            for n in [
+                                { label: "Download", value: root.mon-net-down, icon: "\u{E74B}", tint: Theme.sky },
+                                { label: "Upload", value: root.mon-net-up, icon: "\u{E74A}", tint: Theme.ok },
+                            ]: Well {
+                                height: net-tile.preferred-height;
+                                net-tile := VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        Icon { text: n.icon; font-size: 10px; color: n.tint; width: 12px; }
+                                        Text { text: n.label; font-size: 11px; color: Theme.muted; horizontal-stretch: 1; }
+                                    }
+                                    if n.value != "": Text { text: n.value; font-family: "Consolas"; font-size: 14px; font-weight: 600; color: Theme.text; }
+                                    if n.value == "": HorizontalLayout {
+                                        padding-top: 2px;
+                                        padding-bottom: 2px;
+                                        Skeleton { width: 90px; height: 14px; }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                SectionTitle { text: "STARTUP APPS"; }
+                // Top apps.
+                HorizontalLayout {
+                    spacing: 14px;
+                    for col in [
+                        { title: "Top apps by CPU", cpu: true, tint: Theme.sky-soft, bar: #0ea5e924 },
+                        { title: "Top apps by memory", cpu: false, tint: #a5b4fc, bar: #6366f12e },
+                    ]: Card {
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 8px;
+                            alignment: start;
+                            Text { text: col.title; font-size: 12.5px; font-weight: 600; color: Theme.text2; }
+                            for p[i] in (col.cpu ? root.mon-top-cpu : root.mon-top-mem): Rectangle {
+                                height: 36px;
+                                border-radius: 8px;
+                                background: Theme.well;
+                                border-width: 1px;
+                                border-color: #ffffff0d;
+                                clip: true;
+                                // Share of the top app, drawn behind the row.
+                                Rectangle {
+                                    x: 0px;
+                                    width: parent.width * max(0.0, min(1.0, p.share));
+                                    height: parent.height;
+                                    background: col.bar;
+                                    animate width { duration: 400ms; easing: ease-out; }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 8px;
+                                    Text { text: (i + 1) + "."; font-family: "Consolas"; font-size: 12px; color: Theme.faint; vertical-alignment: center; width: 20px; }
+                                    Text { text: p.name; font-family: "Consolas"; font-size: 12px; color: Theme.text2; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                    Text { text: col.cpu ? p.cpu : p.mem; font-family: "Consolas"; font-size: 12px; color: col.tint; vertical-alignment: center; }
+                                }
+                            }
+                            // Placeholder rows until the first process list arrives.
+                            for i in ((col.cpu ? root.mon-top-cpu : root.mon-top-mem).length == 0 ? 5 : 0): Rectangle {
+                                height: 36px;
+                                border-radius: 8px;
+                                background: Theme.well;
+                                border-width: 1px;
+                                border-color: #ffffff0d;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 10px;
+                                    alignment: stretch;
+                                    VerticalLayout { alignment: center; Skeleton { width: 14px; height: 10px; } }
+                                    VerticalLayout { alignment: center; horizontal-stretch: 1; HorizontalLayout { Skeleton { width: 90px + mod(i * 37, 70) * 1px; height: 10px; } Rectangle { horizontal-stretch: 1; } } }
+                                    VerticalLayout { alignment: center; Skeleton { width: 44px; height: 10px; } }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Startup apps.
                 Card {
                     VerticalLayout {
-                        padding: 14px;
-                        Text { text: root.mon-startup == "" ? "Reading startup items…" : root.mon-startup; color: #cbd5e1; font-size: 12px; wrap: word-wrap; }
+                        padding: 16px;
+                        spacing: 10px;
+                        Text { text: "Startup apps"; font-size: 13.5px; font-weight: 600; color: Theme.text; }
+                        Well {
+                            height: startup-text.preferred-height + 24px;
+                            startup-text := Text {
+                                x: 14px;
+                                y: 12px;
+                                width: parent.width - 28px;
+                                text: root.mon-startup == "" ? "Reading startup items…" : root.mon-startup;
+                                color: Theme.text3;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Icon { text: "\u{E946}"; font-size: 12px; color: Theme.faint; width: 14px; vertical-alignment: top; }
+                            Text {
+                                text: "Read from the Windows Run keys and Startup folders. Ask in Chat which ones are safe to turn off.";
+                                font-size: 11.5px; color: Theme.muted; wrap: word-wrap; horizontal-stretch: 1;
+                            }
+                        }
+                    }
+                }
+            }
+            }
+        }
+
+        // ---- History (downloads + installed apps) -----------------------
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            visible: root.page == "history";
+
+            // Fixed header: title, refresh, tabs, search and status filters.
+            Rectangle {
+                vertical-stretch: 0;
+                height: hist-head.preferred-height;
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line-soft; }
+                hist-head := VerticalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 20px;
+                    padding-bottom: 16px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        PageHeader {
+                            horizontal-stretch: 1;
+                            title: "History";
+                            subtitle: "Reads your browsers' download history and your Downloads folder on this PC. Files stay listed after they're moved or deleted.";
+                        }
+                        VerticalLayout {
+                            alignment: start;
+                            Btn {
+                                text: root.hist-loading ? "Loading…" : "Refresh";
+                                icon: "\u{E72C}";
+                                enabled: !root.hist-loading;
+                                clicked => { root.history-refresh(); }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Segmented {
+                            SegItem { label: "Downloads · " + root.hist-downloads-count; selected: root.hist-tab == "downloads"; clicked => { root.hist-tab = "downloads"; root.hist-go(0); } }
+                            SegItem { label: "Installed apps · " + root.hist-apps-count; selected: root.hist-tab == "apps"; clicked => { root.hist-tab = "apps"; root.hist-go(0); } }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        VerticalLayout {
+                            alignment: center;
+                            Field {
+                                width: 340px;
+                                icon: "\u{E721}";
+                                clearable: true;
+                                text <=> root.hist-query;
+                                placeholder: root.hist-tab == "downloads" ? "Search name, type, site or status…" : "Search app or publisher…";
+                                edited => { root.hist-go(0); }
+                            }
+                        }
+                    }
+                    if root.hist-tab == "downloads": HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;                        FilterChip { label: "All files"; selected: root.hist-status == "all"; clicked => { root.hist-status = "all"; root.hist-go(0); } }
+                        FilterChip { label: "On disk"; selected: root.hist-status == "here"; clicked => { root.hist-status = "here"; root.hist-go(0); } }
+                        FilterChip { label: "Moved"; selected: root.hist-status == "moved"; clicked => { root.hist-status = "moved"; root.hist-go(0); } }
+                        FilterChip { label: "In Recycle Bin"; selected: root.hist-status == "recycled"; clicked => { root.hist-status = "recycled"; root.hist-go(0); } }
+                        FilterChip { label: "Deleted"; selected: root.hist-status == "deleted"; clicked => { root.hist-status = "deleted"; root.hist-go(0); } }
+                    }
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+
+                hist-dl-list := ListView {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.hist-tab == "downloads";
+                    for item in root.hist-rows: Rectangle {
+                        height: 60px;
+                        property <bool> gone: item.status == "deleted";
+                        Rectangle {
+                            x: 16px;
+                            y: 2px;
+                            width: parent.width - 32px;
+                            height: parent.height - 4px;
+                            border-radius: 8px;
+                            background: row-touch.has-hover ? #ffffff06 : transparent;
+                        }
+                        Rectangle { x: 24px; width: parent.width - 48px; y: parent.height - 1px; height: 1px; background: Theme.line-soft; }
+                        row-touch := TouchArea { }
+                        HorizontalLayout {
+                            padding-left: 24px;
+                            padding-right: 24px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 32px;
+                                    height: 32px;
+                                    border-radius: 8px;
+                                    background: #ffffff0a;
+                                    border-width: 1px;
+                                    border-color: Theme.line-soft;
+                                    Icon {
+                                        text: item.kind == "Script" ? "\u{E943}"
+                                            : item.kind == "Archive" ? "\u{F012}"
+                                            : item.kind == "Image" ? "\u{EB9F}"
+                                            : item.kind == "Installer" ? "\u{E7B8}"
+                                            : item.kind == "Media" ? "\u{E714}"
+                                            : item.kind == "Document" ? "\u{E8A5}"
+                                            : "\u{E7C3}";
+                                        font-size: 14px;
+                                        color: Theme.muted;
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: item.name; color: item.status == "deleted" ? Theme.muted : Theme.text; font-size: 13.5px; font-weight: 500; overflow: elide; }
+                                Text {
+                                    text: item.status == "moved" ? "Now in " + item.location
+                                        : item.status == "deleted" || item.status == "recycled" ? "Was in " + item.path
+                                        : item.kind + (item.detail == "" ? "" : " · " + item.detail) + (item.source == "" ? "" : " · " + item.source);
+                                    color: Theme.muted; font-size: 12px; overflow: elide;
+                                }
+                            }
+                            if item.status != "": Tag {
+                                text: item.status == "moved" ? "Moved" : item.status == "recycled" ? "In Recycle Bin" : "Deleted";
+                                font-size: 12px;
+                                color: item.status == "deleted" ? Theme.danger : Theme.warn;
+                            }
+                            Text { text: item.date; color: Theme.muted; font-family: "Consolas"; font-size: 12px; vertical-alignment: center; }
+                            VerticalLayout {
+                                alignment: center;
+                                Btn {
+                                    min-w: 98px;
+                                    text: item.status == "recycled" ? "Open Bin" : "Show";
+                                    icon: item.status == "recycled" ? "\u{E74D}" : "\u{ED25}";
+                                    icon-color: item.status == "recycled" ? Theme.warn : Theme.muted;
+                                    enabled: item.location != "";
+                                    clicked => { root.history-show(item.location); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                hist-app-list := ListView {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.hist-tab == "apps";
+                    for item in root.hist-rows: Rectangle {
+                        height: 60px;
+                        Rectangle {
+                            x: 16px;
+                            y: 2px;
+                            width: parent.width - 32px;
+                            height: parent.height - 4px;
+                            border-radius: 8px;
+                            background: app-touch.has-hover ? #ffffff06 : transparent;
+                        }
+                        Rectangle { x: 24px; width: parent.width - 48px; y: parent.height - 1px; height: 1px; background: Theme.line-soft; }
+                        app-touch := TouchArea { }
+                        HorizontalLayout {
+                            padding-left: 24px;
+                            padding-right: 24px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 32px;
+                                    height: 32px;
+                                    border-radius: 8px;
+                                    background: #ffffff0a;
+                                    border-width: 1px;
+                                    border-color: Theme.line-soft;
+                                    Icon { text: "\u{E7B8}"; font-size: 14px; color: Theme.sky; }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: item.name; color: Theme.text; font-size: 13.5px; font-weight: 500; overflow: elide; }
+                                Text {
+                                    text: item.kind == "" ? item.detail : item.detail == "" ? item.kind : item.kind + " · " + item.detail;
+                                    color: Theme.muted; font-size: 12px; overflow: elide;
+                                }
+                            }
+                            Text { text: item.date == "" ? "date unknown" : item.date; color: Theme.muted; font-family: "Consolas"; font-size: 12px; vertical-alignment: center; }
+                        }
+                    }
+                }
+
+                // Empty / no matches.
+                if root.hist-matches == 0: VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Text {
+                        text: root.hist-loading ? "Loading…"
+                            : root.hist-query != "" || root.hist-status != "all" ? (root.hist-tab == "downloads" ? "No matching downloads found" : "No matching apps found")
+                            : root.hist-tab == "downloads" ? "No downloads found" : "No installed apps found";
+                        font-size: 14px; font-weight: 500; color: Theme.text2; horizontal-alignment: center;
+                    }
+                    if !root.hist-loading && (root.hist-query != "" || root.hist-status != "all"): VerticalLayout {
+                        spacing: 12px;
+                        Text {
+                            text: root.hist-tab == "downloads" ? "Try clearing your search or selecting \"All files\"." : "Try clearing your search.";
+                            font-size: 12.5px; color: Theme.muted; horizontal-alignment: center;
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            Btn {
+                                text: "Reset filters";
+                                clicked => {
+                                    root.hist-query = "";
+                                    root.hist-status = "all";
+                                    root.hist-go(0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pager: 50 rows a page (HIST_PAGE_SIZE in main.rs).
+            Rectangle {
+                vertical-stretch: 0;
+                height: 56px;
+                background: #0A0F1Ab3;
+                visible: root.hist-matches > 0;
+                Rectangle { y: 0px; height: 1px; background: Theme.line-soft; }
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    spacing: 8px;
+                    Text {
+                        text: "Showing " + (root.hist-page * 50 + 1) + "–" + min(root.hist-page * 50 + 50, root.hist-matches)
+                            + " of " + root.hist-matches + (root.hist-tab == "downloads" ? " matching items" : " apps");
+                        color: Theme.muted; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Btn { text: "Previous"; enabled: root.hist-page > 0; clicked => { root.hist-go(root.hist-page - 1); } }
+                    }
+                    Text {
+                        text: "Page " + (root.hist-page + 1) + " of " + root.hist-pages;
+                        color: Theme.text3; font-size: 12px; vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Btn { text: "Next"; enabled: root.hist-page + 1 < root.hist-pages; clicked => { root.hist-go(root.hist-page + 1); } }
                     }
                 }
             }
@@ -1142,91 +2279,154 @@ export component AppWindow inherits Window {
             content-width: self.visible-width;
             height: parent.height;
             visible: root.page == "about";
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-top: 20px;
+                padding-bottom: 24px;
             VerticalLayout {
                 alignment: start;
-                padding: 24px;
-                spacing: 14px;
+                horizontal-stretch: 1;
+                spacing: 20px;
 
-                Text { text: "AI Desktop Manager"; font-size: 22px; font-weight: 700; color: #f8fafc; }
-                Text {
-                    text: "A native desktop assistant that uses Claude to inspect and tidy your machine.";
-                    color: #94a3b8; font-size: 13px; wrap: word-wrap;
+                PageHeader {
+                    title: "About AI Desktop Manager";
+                    subtitle: "A native desktop assistant that uses Claude to inspect, monitor and tidy your machine safely.";
                 }
 
                 Card {
                     VerticalLayout {
-                        padding: 14px;
-                        spacing: 8px;
-                        InfoRow { label: "Version"; value: root.app-version; }
-                        InfoRow { label: "Chat backend"; value: root.backend-text; }
-                        InfoRow { label: "Model"; value: root.model-text; }
-                        InfoRow { label: "Account"; value: root.auth-text; }
-                        InfoRow { label: "Computer"; value: root.host-text; }
-                        InfoRow { label: "Built with"; value: "Rust, Tokio and Slint"; }
+                        TableRow { label: "Version"; value: root.app-version; }
+                        TableRow { label: "Chat backend"; value: root.backend-text; }
+                        TableRow { label: "Model"; value: root.model-text; }
+                        TableRow { label: "Account"; value: root.auth-text; }
+                        TableRow { label: "Computer"; value: root.host-text; }
+                        TableRow { label: "Built with"; value: "Rust, Tokio and Slint"; last: true; }
                     }
                 }
 
-                SectionTitle { text: "SAFETY"; }
                 Card {
                     VerticalLayout {
-                        padding: 14px;
+                        padding: 16px;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Icon { text: "\u{EA18}"; font-size: 14px; color: Theme.ok-soft; width: 16px; }
+                            Text { text: "Safety"; font-size: 13.5px; font-weight: 600; color: Theme.ok-soft; vertical-alignment: center; horizontal-stretch: 1; }
+                        }
+                        for r in root.rules: HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "•"; color: Theme.ok; font-size: 12.5px; }
+                            Text { text: r; color: Theme.text3; font-size: 12.5px; wrap: word-wrap; horizontal-stretch: 1; }
+                        }
+                    }
+                }
+
+                Card {
+                    VerticalLayout {
+                        padding: 16px;
                         spacing: 6px;
-                        for r in root.rules: Text { text: "• " + r; color: #cbd5e1; font-size: 13px; wrap: word-wrap; }
+                        Text { text: "Settings"; font-size: 13.5px; font-weight: 600; color: Theme.text; }
+                        Text {
+                            text: "Backend and model are set in the .env file: CHAT_BACKEND=api switches to the Claude API, and CLAUDE_MODEL picks a model. Restart the app after changing it.";
+                            color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
+                        }
                     }
                 }
-
-                SectionTitle { text: "SETTINGS"; }
-                Text {
-                    text: "Backend and model are set in the .env file: CHAT_BACKEND=api switches to the Claude API, and CLAUDE_MODEL picks a model. Restart the app after changing it.";
-                    color: #94a3b8; font-size: 12px; wrap: word-wrap;
-                }
+            }
             }
         }
         }
     }
 
+    // ---- Floating "New chat" button (every page but Chat, which has Reset chat) ----
+    if root.page != "chat": fab := Rectangle {
+        width: fab-row.preferred-width;
+        height: 42px;
+        x: root.width - self.width - 24px;
+        // History has its page buttons along the bottom edge: sit above them.
+        y: root.height - self.height - (root.page == "history" ? 68px : 24px);
+        border-radius: 21px;
+        background: fab-touch.pressed ? #0284c7 : fab-touch.has-hover ? Theme.sky : Theme.sky-strong;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #0ea5e955;
+        animate background { duration: 120ms; }
+        fab-touch := TouchArea {
+            mouse-cursor: pointer;
+            enabled: !root.busy;
+            clicked => {
+                root.clear-chat();
+                root.page = "chat";
+            }
+        }
+        fab-row := HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 20px;
+            spacing: 9px;
+            // Chat bubble with a plus inside.
+            Rectangle {
+                width: 17px;
+                Icon { text: "\u{E8BD}"; font-size: 16px; color: #04111d; }
+                Icon { y: (parent.height - self.height) / 2 - 1.5px; height: 10px; text: "\u{E710}"; font-size: 7.5px; color: #04111d; }
+            }
+            Text { text: "New chat"; font-size: 13.5px; font-weight: 600; color: #04111d; vertical-alignment: center; }
+        }
+    }
+
     // ---- Approval dialog for actions that change things ----------------
     if root.confirm-visible: Rectangle {
-        background: #000000b0;
+        background: #000000a6;
         TouchArea { }  // swallow clicks behind the dialog
         Rectangle {
             width: 560px;
-            height: root.confirm-note == "" ? 330px : 470px;
-            background: #0f172a;
-            border-radius: 12px;
+            height: confirm-box.preferred-height;
+            background: #111827;
+            border-radius: 16px;
             border-width: 1px;
-            border-color: #f59e0b;
-            VerticalLayout {
-                padding: 18px;
-                spacing: 12px;
-                Text { text: "Approve this action?"; font-size: 16px; font-weight: 700; color: #fbbf24; }
-                Text { text: root.confirm-text; wrap: word-wrap; color: #e2e8f0; vertical-stretch: 1; }
-                if root.confirm-note != "": Rectangle {
-                    background: #1c1407;
-                    border-radius: 8px;
-                    border-width: 1px;
-                    border-color: #b45309;
-                    height: note-text.preferred-height + 20px;
-                    note-text := Text {
-                        x: 10px;
-                        y: 10px;
-                        width: parent.width - 20px;
-                        text: root.confirm-note;
-                        wrap: word-wrap;
-                        font-size: 13px;
-                        color: #fde68a;
+            border-color: #fbbf2440;
+            drop-shadow-blur: 40px;
+            drop-shadow-color: #00000099;
+            clip: true;
+            confirm-box := VerticalLayout {
+                Rectangle {
+                    height: confirm-head.preferred-height;
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                    confirm-head := HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 16px;
+                        padding-bottom: 16px;
+                        spacing: 10px;
+                        Icon { text: "\u{EA18}"; font-size: 15px; color: Theme.warn; width: 18px; }
+                        Text { text: "Approve this action?"; font-size: 16px; font-weight: 600; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
                     }
                 }
-                HorizontalLayout {
-                    spacing: 8px;
-                    if root.confirm-can-ask: Button {
-                        text: root.confirm-asking ? "Asking Claude…" : "Is it safe? Ask Claude";
-                        enabled: !root.confirm-asking;
-                        clicked => { root.ask-safe(); }
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+                    Text { text: root.confirm-text; wrap: word-wrap; font-size: 13px; color: Theme.text2; }
+                }
+                Rectangle {
+                    background: #ffffff05;
+                    height: confirm-foot.preferred-height;
+                    Rectangle { height: 1px; y: 0px; background: Theme.line; }
+                    confirm-foot := HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 14px;
+                        padding-bottom: 14px;
+                        spacing: 8px;
+                        // Closes the dialog; Claude's answer goes in the chat with a fresh button to continue.
+                        if root.confirm-can-ask && !root.confirm-asked: Btn {
+                            text: "Is it safe? Ask Claude";
+                            icon: "\u{E897}";
+                            clicked => { root.ask-safe(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Btn { text: "Deny"; icon: "\u{E711}"; clicked => { root.confirm(false); } }
+                        Btn { text: "Allow"; icon: "\u{E73E}"; kind: "primary"; clicked => { root.confirm(true); } }
                     }
-                    Rectangle { horizontal-stretch: 1; }
-                    Button { text: "Deny"; clicked => { root.confirm(false); } }
-                    Button { text: "Allow"; primary: true; clicked => { root.confirm(true); } }
                 }
             }
         }
@@ -1234,41 +2434,56 @@ export component AppWindow inherits Window {
 
     // ---- No Claude CLI: continue without the AI assistant? ----------------
     if root.auth-checked && !root.ai-ready && !root.ai-skipped && !root.confirm-visible: Rectangle {
-        background: #000000b0;
+        background: #000000a6;
         TouchArea { }
         Rectangle {
             width: 520px;
-            height: prompt-box.preferred-height + 36px;
-            background: #0f172a;
-            border-radius: 12px;
+            height: prompt-box.preferred-height;
+            background: #111827;
+            border-radius: 16px;
             border-width: 1px;
-            border-color: #38bdf8;
+            border-color: #ffffff1a;
+            drop-shadow-blur: 40px;
+            drop-shadow-color: #00000099;
+            clip: true;
             prompt-box := VerticalLayout {
-                padding: 18px;
-                spacing: 12px;
-                Text { text: "Claude isn't ready on this PC"; font-size: 16px; font-weight: 700; color: #f8fafc; }
-                Text { text: root.auth-text; wrap: word-wrap; color: #e2e8f0; font-size: 13px; }
-                Text {
-                    text: "Continue without the AI assistant? The chat will be turned off, but the System Monitor, Tools and About pages still work.";
-                    wrap: word-wrap;
-                    color: #94a3b8;
-                    font-size: 13px;
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+                    Text { text: "Claude isn't ready on this PC"; font-size: 16px; font-weight: 600; color: Theme.text; }
+                    Text { text: root.auth-text; wrap: word-wrap; color: Theme.text2; font-size: 13px; }
+                    Text {
+                        text: "Continue without the AI assistant? The chat will be turned off, but the System Monitor, History, Tools and About pages still work.";
+                        wrap: word-wrap;
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
                 }
-                HorizontalLayout {
-                    spacing: 8px;
-                    if root.auth-kind == "plan-none": Button {
-                        text: "How to install";
-                        clicked => { root.open-install-guide(); }
-                    }
-                    if root.auth-kind == "plan-none": Button {
-                        text: "Check again";
-                        clicked => { root.recheck(); }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    Button {
-                        text: "Continue without AI";
-                        primary: true;
-                        clicked => { root.ai-skipped = true; root.page = "monitor"; }
+                Rectangle {
+                    background: #ffffff05;
+                    height: prompt-foot.preferred-height;
+                    Rectangle { height: 1px; y: 0px; background: Theme.line; }
+                    prompt-foot := HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 14px;
+                        padding-bottom: 14px;
+                        spacing: 8px;
+                        if root.auth-kind == "plan-none": Btn {
+                            text: "How to install";
+                            clicked => { root.open-install-guide(); }
+                        }
+                        if root.auth-kind == "plan-none": Btn {
+                            text: "Check again";
+                            icon: "\u{E72C}";
+                            clicked => { root.recheck(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Btn {
+                            text: "Continue without AI";
+                            kind: "primary";
+                            clicked => { root.ai-skipped = true; root.page = "monitor"; }
+                        }
                     }
                 }
             }
@@ -1277,40 +2492,46 @@ export component AppWindow inherits Window {
 
     // ---- Rule editor (add / edit) ---------------------------------------
     if root.rule-editor-visible: Rectangle {
-        background: #000000b0;
+        background: #000000a6;
         TouchArea { }
         Rectangle {
             width: 520px;
-            height: 340px;
-            background: #0f172a;
-            border-radius: 12px;
+            height: 360px;
+            background: #111827;
+            border-radius: 16px;
             border-width: 1px;
-            border-color: #38bdf8;
+            border-color: #ffffff1a;
+            drop-shadow-blur: 40px;
+            drop-shadow-color: #00000099;
             VerticalLayout {
-                padding: 18px;
+                padding: 20px;
                 spacing: 10px;
                 Text {
                     text: root.rule-edit-id == "" ? "Add a rule" : "Edit rule";
-                    font-size: 16px; font-weight: 700; color: #f8fafc;
+                    font-size: 16px; font-weight: 600; color: Theme.text;
                 }
-                Text { text: "Title"; font-size: 12px; color: #94a3b8; }
-                LineEdit {
+                Text { text: "Title"; font-size: 12px; font-weight: 500; color: Theme.muted; }
+                Field {
+                    height: 36px;
+                    font-size: 13px;
                     text <=> root.rule-edit-title;
-                    placeholder-text: "e.g. Keep answers concise";
+                    placeholder: "e.g. Keep answers concise";
                 }
-                Text { text: "What Claude should do"; font-size: 12px; color: #94a3b8; }
+                Text { text: "What Claude should do"; font-size: 12px; font-weight: 500; color: Theme.muted; }
                 TextEdit {
                     text <=> root.rule-edit-text;
                     wrap: word-wrap;
+                    font-size: 13px;
                     vertical-stretch: 1;
                 }
                 HorizontalLayout {
                     alignment: end;
                     spacing: 8px;
-                    Button { text: "Cancel"; clicked => { root.rule-editor-visible = false; } }
-                    Button {
-                        text: "Save";
-                        primary: true;
+                    padding-top: 4px;
+                    Btn { text: "Cancel"; clicked => { root.rule-editor-visible = false; } }
+                    Btn {
+                        text: "Save rule";
+                        kind: "primary";
                         enabled: root.rule-edit-title != "" && root.rule-edit-text != "";
                         clicked => {
                             root.save-rule(root.rule-edit-id, root.rule-edit-title, root.rule-edit-text);
@@ -1324,30 +2545,34 @@ export component AppWindow inherits Window {
 
     // ---- Delete rule confirmation ----------------------------------------
     if root.rule-delete-id != "": Rectangle {
-        background: #000000b0;
+        background: #000000a6;
         TouchArea { }
         Rectangle {
             width: 420px;
-            height: 170px;
-            background: #0f172a;
-            border-radius: 12px;
+            height: del-box.preferred-height;
+            background: #111827;
+            border-radius: 16px;
             border-width: 1px;
-            border-color: #f87171;
-            VerticalLayout {
-                padding: 18px;
+            border-color: #fb718540;
+            drop-shadow-blur: 40px;
+            drop-shadow-color: #00000099;
+            del-box := VerticalLayout {
+                padding: 20px;
                 spacing: 12px;
-                Text { text: "Delete this rule?"; font-size: 16px; font-weight: 700; color: #fca5a5; }
+                Text { text: "Delete this rule?"; font-size: 16px; font-weight: 600; color: Theme.danger-soft; }
                 Text {
                     text: "\"" + root.rule-delete-title + "\" will be removed. To keep it but stop using it, turn it off instead.";
-                    wrap: word-wrap; color: #e2e8f0; vertical-stretch: 1;
+                    wrap: word-wrap; font-size: 13px; color: Theme.text2;
                 }
                 HorizontalLayout {
                     alignment: end;
                     spacing: 8px;
-                    Button { text: "Cancel"; clicked => { root.rule-delete-id = ""; } }
-                    Button {
+                    padding-top: 4px;
+                    Btn { text: "Cancel"; clicked => { root.rule-delete-id = ""; } }
+                    Btn {
                         text: "Delete";
-                        primary: true;
+                        icon: "\u{E74D}";
+                        kind: "danger";
                         clicked => {
                             root.delete-rule(root.rule-delete-id);
                             root.rule-delete-id = "";

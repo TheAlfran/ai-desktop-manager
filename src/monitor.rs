@@ -58,6 +58,8 @@ pub struct ProcRow {
     pub name: String,
     pub cpu: String,
     pub mem: String,
+    /// 0.0 ..= 1.0, relative to the top row of its list (drawn as a bar).
+    pub share: f32,
 }
 
 #[derive(Default)]
@@ -206,18 +208,26 @@ fn top_processes(sys: &System) -> (Vec<ProcRow>, Vec<ProcRow>) {
         e.0 += p.cpu_usage() / cores; // 100% = all cores busy, like Task Manager
         e.1 += p.memory();
     }
-    let rows = |sorted: Vec<(&String, &(f32, u64))>| -> Vec<ProcRow> {
+    // `amount` picks the number the list is sorted by; each row's share is
+    // measured against the first (largest) row.
+    let rows = |sorted: Vec<(&String, &(f32, u64))>, amount: fn(&(f32, u64)) -> f32| -> Vec<ProcRow> {
+        let top = sorted.first().map(|(_, v)| amount(v)).unwrap_or(0.0);
         sorted
             .into_iter()
             .take(TOP_N)
-            .map(|(name, (cpu, mem))| ProcRow { name: name.clone(), cpu: format!("{cpu:.1}%"), mem: human_size(*mem) })
+            .map(|(name, v)| ProcRow {
+                name: name.clone(),
+                cpu: format!("{:.1}%", v.0),
+                mem: human_size(v.1),
+                share: if top > 0.0 { (amount(v) / top).clamp(0.0, 1.0) } else { 0.0 },
+            })
             .collect()
     };
     let mut v: Vec<_> = by_name.iter().collect();
     v.sort_by(|a, b| b.1 .0.total_cmp(&a.1 .0));
-    let cpu = rows(v.clone());
+    let cpu = rows(v.clone(), |v| v.0);
     v.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
-    (cpu, rows(v))
+    (cpu, rows(v, |v| v.1 as f32))
 }
 
 // ---- Slow readings (external commands) --------------------------------------

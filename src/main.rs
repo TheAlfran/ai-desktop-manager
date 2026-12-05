@@ -7,6 +7,8 @@ mod bridge;
 mod claude;
 mod claude_code;
 mod custom_rules;
+mod downloads;
+mod history;
 mod locate;
 mod monitor;
 mod safety;
@@ -116,6 +118,64 @@ fn refresh_skills(ui: &AppWindow) {
         })
         .collect();
     ui.set_skills(ModelRc::from(Rc::new(VecModel::from(list))));
+}
+
+/// Rows shown on one page of the History page.
+const HIST_PAGE_SIZE: usize = 50;
+
+thread_local! {
+    /// Everything the last History scan found: (downloads, installed apps). UI thread only.
+    static HIST_ROWS: std::cell::RefCell<(Vec<HistoryItem>, Vec<HistoryItem>)> = Default::default();
+}
+
+/// True when every word of the search appears somewhere in the row (case-insensitive).
+fn hist_matches(it: &HistoryItem, words: &[String]) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let status = match it.status.as_str() {
+        "moved" => "moved",
+        "recycled" => "recycle bin recycled",
+        "deleted" => "deleted gone",
+        _ => "",
+    };
+    let hay = format!(
+        "{} {} {} {} {} {} {} {status}",
+        it.name, it.kind, it.detail, it.date, it.source, it.path, it.location
+    )
+    .to_lowercase();
+    words.iter().all(|w| hay.contains(w.as_str()))
+}
+
+/// Filters the loaded History rows by the search box and shows one page of the open tab.
+fn apply_hist_view(ui: &AppWindow) {
+    let query = ui.get_hist_query().to_lowercase();
+    let words: Vec<String> = query.split_whitespace().map(String::from).collect();
+    // Status chips on the Downloads tab: "all" | "here" | "moved" | "recycled" | "deleted".
+    let status = ui.get_hist_status();
+    let status_ok = |it: &HistoryItem| match status.as_str() {
+        "all" | "" => true,
+        "here" => it.status.is_empty(),
+        s => it.status == s,
+    };
+    HIST_ROWS.with(|h| {
+        let h = h.borrow();
+        let downloads: Vec<&HistoryItem> =
+            h.0.iter().filter(|it| status_ok(it) && hist_matches(it, &words)).collect();
+        let apps: Vec<&HistoryItem> = h.1.iter().filter(|it| hist_matches(it, &words)).collect();
+        ui.set_hist_downloads_count(downloads.len() as i32);
+        ui.set_hist_apps_count(apps.len() as i32);
+
+        let rows = if ui.get_hist_tab() == "apps" { &apps } else { &downloads };
+        let pages = rows.len().div_ceil(HIST_PAGE_SIZE).max(1);
+        let page = (ui.get_hist_page().max(0) as usize).min(pages - 1);
+        ui.set_hist_page(page as i32);
+        ui.set_hist_pages(pages as i32);
+        ui.set_hist_matches(rows.len() as i32);
+        let shown: Vec<HistoryItem> =
+            rows.iter().skip(page * HIST_PAGE_SIZE).take(HIST_PAGE_SIZE).map(|it| (*it).clone()).collect();
+        ui.set_hist_rows(ModelRc::from(Rc::new(VecModel::from(shown))));
+    });
 }
 
 fn main() -> anyhow::Result<()> {
@@ -279,6 +339,61 @@ fn main() -> anyhow::Result<()> {
 
     // The monitor only does its heavier readings while its page is open.
     ui.on_monitor_visible(monitor::set_active);
+
+    // History page: scan on a plain thread (file and registry reads block), then hand rows to the UI.
+    let history_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    ui.on_history_refresh({
+        let weak = ui.as_weak();
+        move || {
+            use std::sync::atomic::Ordering;
+            if history_busy.swap(true, Ordering::SeqCst) {
+                return; // a scan is already running
+            }
+            if let Some(ui) = weak.upgrade() {
+                ui.set_hist_loading(true);
+            }
+            let weak = weak.clone();
+            let busy = history_busy.clone();
+            std::thread::spawn(move || {
+                let downloads = history::downloads();
+                let apps = history::apps();
+                busy.store(false, Ordering::SeqCst);
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    let to_items = |rows: Vec<history::Entry>| -> Vec<HistoryItem> {
+                        rows.into_iter()
+                            .map(|e| HistoryItem {
+                                name: e.name.into(),
+                                kind: e.kind.into(),
+                                detail: e.detail.into(),
+                                date: e.date.into(),
+                                path: e.path.into(),
+                                status: e.status.into(),
+                                source: e.source.into(),
+                                location: e.location.into(),
+                            })
+                            .collect()
+                    };
+                    ui.set_hist_total(downloads.len() as i32); // sidebar badge: all downloads, unfiltered
+                    HIST_ROWS.with(|h| *h.borrow_mut() = (to_items(downloads), to_items(apps)));
+                    apply_hist_view(&ui);
+                    ui.set_hist_loading(false);
+                });
+            });
+        }
+    });
+    // Fill the History badge (download count) without waiting for that page to be opened.
+    ui.invoke_history_refresh();
+
+    // Search, tab and page changes only re-filter the rows already loaded: no disk reads.
+    ui.on_hist_view_changed({
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                apply_hist_view(&ui);
+            }
+        }
+    });
+    ui.on_history_show(|path| history::show_in_folder(&path));
 
     ui.on_open_install_guide(|| {
         let _ = open::that_detached("https://docs.claude.com/en/docs/claude-code/setup");

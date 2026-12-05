@@ -43,7 +43,7 @@ pub async fn run(mut rx: mpsc::UnboundedReceiver<UiEvent>, weak: slint::Weak<App
         ui: ui.clone(),
         pending: pending.clone(),
         action: action.clone(),
-        review: Default::default(),
+        ask: Default::default(),
     });
     let api = use_api_backend();
     // The running reply's stop switch (set by the worker for each message).
@@ -67,23 +67,12 @@ pub async fn run(mut rx: mpsc::UnboundedReceiver<UiEvent>, weak: slint::Weak<App
                 }
             }
             UiEvent::AskSafe => {
-                let (ui, ctx) = (ui.clone(), ctx.clone());
-                // Runs beside the worker, which is paused inside the tool call that opened the dialog.
-                tokio::spawn(async move {
-                    let details = ctx.review.lock().unwrap().clone();
-                    if details.is_empty() {
-                        return;
-                    }
-                    ui.set_confirm_asking(true, "Asking Claude… (uses a little of your plan)".into());
-                    let note = match claude_code::safety_review(&details).await {
-                        Ok(answer) => answer,
-                        Err(e) => format!("Couldn't ask Claude: {e:#}"),
-                    };
-                    // Drop the answer if the dialog was closed (or replaced) while we waited.
-                    if *ctx.review.lock().unwrap() == details {
-                        ui.set_confirm_asking(false, note);
-                    }
-                });
+                // Close the dialog as "ask Claude": the paused tool call asks, puts the answer
+                // in the chat, and waits for the user to click the card's button again.
+                if let Some(sender) = pending.lock().unwrap().take() {
+                    ctx.ask.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let _ = sender.send(false);
+                }
             }
             UiEvent::Action(go) => {
                 if let Some(sender) = action.lock().unwrap().take() {

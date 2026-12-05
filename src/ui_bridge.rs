@@ -6,6 +6,34 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 use std::rc::Rc;
 use std::time::Duration;
 
+/// Sidebar account footer: a short title and one detail line from the auth summary.
+/// "Using your Claude Pro plan via Claude Code\nme@x.com" → ("Claude Pro", "me@x.com").
+fn account_lines(kind: &str, text: &str) -> (String, String) {
+    let mut lines = text.lines();
+    let first = lines.next().unwrap_or("").trim();
+    let second = lines.next().unwrap_or("").trim();
+    match kind {
+        "plan" => {
+            let plan = first
+                .strip_prefix("Using your ")
+                .and_then(|s| s.split(" plan").next())
+                .unwrap_or("Claude")
+                .to_string();
+            (plan, if second.is_empty() { "via Claude Code".into() } else { second.into() })
+        }
+        "key" => ("Claude API".into(), first.into()),
+        "plan-none" => ("Not signed in".into(), "Claude Code isn't ready".into()),
+        _ => ("No API key".into(), "AI assistant is off".into()),
+    }
+}
+
+/// Two letters for the avatar: from the email's name part, else the PC name.
+fn initials(detail: &str, host: &str) -> String {
+    let src = if detail.contains('@') { detail.split('@').next().unwrap_or("") } else { host };
+    let letters: String = src.chars().filter(|c| c.is_alphanumeric()).take(2).collect();
+    if letters.is_empty() { "PC".into() } else { letters.to_uppercase() }
+}
+
 /// Append a message. Must be called on the UI thread.
 pub fn push_now(ui: &AppWindow, role: &str, text: &str) {
     if let Some(model) = ui.get_messages().as_any().downcast_ref::<VecModel<ChatMessage>>() {
@@ -23,6 +51,19 @@ pub fn push_now(ui: &AppWindow, role: &str, text: &str) {
             ui.invoke_scroll_to_bottom();
         }
     });
+}
+
+fn close_actions_now(ui: &AppWindow) {
+    if let Some(model) = ui.get_messages().as_any().downcast_ref::<VecModel<ChatMessage>>() {
+        for i in 0..model.row_count() {
+            if let Some(mut m) = model.row_data(i) {
+                if m.role == "action" && !m.done {
+                    m.done = true;
+                    model.set_row_data(i, m);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -49,7 +90,13 @@ impl Ui {
     }
 
     pub fn set_host(&self, host: String) {
-        self.with(move |ui| ui.set_host_text(host.into()));
+        self.with(move |ui| {
+            // "NAME · Windows 11 Pro" → the sidebar shows the name and the OS on two lines.
+            let (name, os) = host.split_once(" · ").unwrap_or((host.as_str(), ""));
+            ui.set_host_name(name.into());
+            ui.set_host_os(os.into());
+            ui.set_host_text(host.into());
+        });
     }
 
     pub fn set_monitor(&self, s: Snapshot) {
@@ -70,7 +117,7 @@ impl Ui {
             ));
             ui.set_mon_health(model(s.health.into_iter().map(SharedString::from).collect()));
             let procs = |v: Vec<ProcRow>| -> ModelRc<ProcInfo> {
-                model(v.into_iter().map(|p| ProcInfo { name: p.name.into(), cpu: p.cpu.into(), mem: p.mem.into() }).collect())
+                model(v.into_iter().map(|p| ProcInfo { name: p.name.into(), cpu: p.cpu.into(), mem: p.mem.into(), share: p.share }).collect())
             };
             ui.set_mon_top_cpu(procs(s.top_cpu));
             ui.set_mon_top_mem(procs(s.top_mem));
@@ -80,7 +127,11 @@ impl Ui {
 
     /// `kind`: "plan" | "plan-none" (Claude Code CLI) or "none" | "key" (API)
     pub fn set_auth(&self, kind: &'static str, text: String) {
+        let (title, detail) = account_lines(kind, &text);
         self.with(move |ui| {
+            ui.set_account_initials(initials(&detail, &ui.get_host_name()).into());
+            ui.set_account_title(title.into());
+            ui.set_account_detail(detail.into());
             ui.set_auth_kind(kind.into());
             ui.set_auth_text(text.into());
             ui.set_auth_checked(true);
@@ -91,18 +142,31 @@ impl Ui {
         self.with(move |ui| ui.set_action_pending(on));
     }
 
-    /// Updates the "Is it safe?" answer in the dialog; `asking` disables the button while waiting.
-    pub fn set_confirm_asking(&self, asking: bool, note: String) {
+    /// Puts a card with a button and Cancel in the chat. `kind`: "delete" (Delete files…) or
+    /// "change" (Continue…). Older cards are closed first, so only this one has live buttons.
+    pub fn push_action(&self, kind: &'static str, text: String) {
         self.with(move |ui| {
-            ui.set_confirm_asking(asking);
-            ui.set_confirm_note(note.into());
+            close_actions_now(&ui);
+            push_now(&ui, "action", &text);
+            if let Some(model) = ui.get_messages().as_any().downcast_ref::<VecModel<ChatMessage>>() {
+                let last = model.row_count() - 1;
+                if let Some(mut m) = model.row_data(last) {
+                    m.steps = kind.into();
+                    model.set_row_data(last, m);
+                }
+            }
         });
     }
 
-    pub fn show_confirm(&self, text: String) {
+    /// Takes the buttons off every action card (it was answered, or the reply ended).
+    pub fn close_actions(&self) {
+        self.with(|ui| close_actions_now(&ui));
+    }
+
+    /// `asked`: "Is it safe?" was already answered in the chat, so the dialog doesn't offer it again.
+    pub fn show_confirm(&self, text: String, asked: bool) {
         self.with(move |ui| {
-            ui.set_confirm_note("".into());
-            ui.set_confirm_asking(false);
+            ui.set_confirm_asked(asked);
             ui.set_confirm_text(text.into());
             ui.set_confirm_visible(true);
         });
