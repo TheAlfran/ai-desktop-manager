@@ -76,28 +76,63 @@ impl Listener {
 pub fn bring_to_front() {
     #[cfg(windows)]
     unsafe {
-        use windows::core::BOOL;
-        use windows::Win32::Foundation::{HWND, LPARAM};
-        use windows::Win32::UI::WindowsAndMessaging::{
-            EnumWindows, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
-            GW_OWNER, SW_RESTORE, SW_SHOW,
-        };
-        unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
-            let found = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
-            found.push(hwnd);
-            BOOL(1)
-        }
-        let mut all: Vec<HWND> = Vec::new();
-        let _ = EnumWindows(Some(each), LPARAM(&mut all as *mut Vec<HWND> as isize));
-        let me = std::process::id();
-        for h in all {
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(h, Some(&mut pid));
-            if pid != me || !IsWindowVisible(h).as_bool() || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
-                continue;
-            }
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
+        for h in own_windows() {
             let _ = ShowWindow(h, if IsIconic(h).as_bool() { SW_RESTORE } else { SW_SHOW });
             let _ = SetForegroundWindow(h);
+        }
+    }
+}
+
+/// This app's own visible top-level windows (the main window; not hidden helper windows).
+#[cfg(windows)]
+pub fn own_windows() -> Vec<windows::Win32::Foundation::HWND> {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindow, GetWindowThreadProcessId, IsWindowVisible, GW_OWNER};
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let found = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
+        found.push(hwnd);
+        BOOL(1)
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    let me = std::process::id();
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut all as *mut Vec<HWND> as isize));
+        all.into_iter()
+            .filter(|&h| {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                pid == me && IsWindowVisible(h).as_bool() && !GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid())
+            })
+            .collect()
+    }
+}
+
+/// Colours the Windows title bar to match the app (Windows 11; older Windows keeps its own).
+/// Charcoal like the sidebar, warm off-white title text and a soft border.
+pub fn style_title_bar() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        };
+        // COLORREF is 0x00BBGGRR.
+        const fn rgb(r: u32, g: u32, b: u32) -> u32 {
+            r | (g << 8) | (b << 16)
+        }
+        let dark: u32 = 1; // white min/max/close buttons
+        let caption = rgb(0x1f, 0x1e, 0x1d); // Theme.sidebar
+        let text = rgb(0xe5, 0xe4, 0xdf); // Theme.text2
+        let border = rgb(0x30, 0x30, 0x2e);
+        for h in own_windows() {
+            let set = |attr, value: &u32| {
+                let _ = DwmSetWindowAttribute(h, attr, (value as *const u32).cast(), 4);
+            };
+            set(DWMWA_USE_IMMERSIVE_DARK_MODE, &dark);
+            set(DWMWA_CAPTION_COLOR, &caption);
+            set(DWMWA_TEXT_COLOR, &text);
+            set(DWMWA_BORDER_COLOR, &border);
         }
     }
 }

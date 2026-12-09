@@ -7,6 +7,7 @@ mod bridge;
 mod claude_code;
 mod custom_rules;
 mod downloads;
+mod frame;
 mod history;
 mod locate;
 mod monitor;
@@ -583,6 +584,51 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
+    // No title bar: the app draws its own window buttons and drag areas (see frame.rs).
+    ui.on_win_drag({
+        let weak = ui.as_weak();
+        move || {
+            frame::start_drag();
+            // Windows now moves the window and keeps the mouse-up to itself, so the UI would think
+            // the button is still held on the drag area, and send every later click there
+            // (nothing else could be clicked). Tell it the button is up, once this press is handled.
+            let weak = weak.clone();
+            slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                if let Some(ui) = weak.upgrade() {
+                    use slint::platform::{PointerEventButton, WindowEvent};
+                    let window = ui.window();
+                    let _ = window.dispatch_event_with_result(WindowEvent::PointerReleased {
+                        position: slint::LogicalPosition::new(-1.0, -1.0),
+                        button: PointerEventButton::Left,
+                    });
+                    let _ = window.dispatch_event_with_result(WindowEvent::PointerExited);
+                }
+            });
+        }
+    });
+    ui.on_win_minimize(frame::minimize);
+    ui.on_win_toggle_maximize(frame::toggle_maximize);
+    ui.on_win_close(frame::close);
+    // The real window only exists once the event loop is running, so set it up just after
+    // start-up: take the title bar off and colour the window border to match.
+    slint::Timer::single_shot(std::time::Duration::from_millis(30), || {
+        single_instance::style_title_bar();
+        frame::install();
+    });
+    // Maximise / restore icon on the button follows the window (also after Win+Up, snapping,
+    // double-clicking the drag area...).
+    let max_timer = slint::Timer::default();
+    max_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), {
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                let m = frame::is_maximized();
+                if ui.get_win_maximized() != m {
+                    ui.set_win_maximized(m);
+                }
+            }
+        }
+    });
     ui.run()?;
     Ok(())
 }

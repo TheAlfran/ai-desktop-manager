@@ -14,8 +14,8 @@ global Theme {
     out property <color> line-soft: #ffffff0f;   // white / 6%
     out property <color> line-strong: #ffffff17; // white / 9%
     out property <color> text: #faf9f5;
-    out property <color> text2: #e5e4df;
-    out property <color> text3: #c2c0b6;
+    out property <color> text2: #faf9f5;   // was #e5e4df: soft whites are plain white now
+    out property <color> text3: #faf9f5;   // was #c2c0b6
     out property <color> muted: #a6a39a;
     out property <color> faint: #7b7970;
     out property <color> sky: #d97757;
@@ -30,6 +30,7 @@ global Theme {
     out property <color> danger-soft: #fda4af;
     out property <color> indigo: #818cf8;
     out property <string> icons: "Segoe MDL2 Assets";
+    out property <length> icon-weight: 0.7px; // extra outline that thickens every icon
 }
 
 export struct RuleInfo {
@@ -123,11 +124,15 @@ export struct HistoryItem {
 
 // ---- Building blocks ---------------------------------------------------------
 
-// A Segoe MDL2 Assets glyph.
+// A Segoe MDL2 Assets glyph. The font's lines are hairline-thin, so each glyph gets an outline
+// in its own colour, which thickens it (like the Claude app's icons).
 component Icon inherits Text {
     font-family: Theme.icons;
     font-size: 14px;
-    color: Theme.muted;
+    color: Theme.text2;
+    stroke: self.color;
+    stroke-width: Theme.icon-weight;
+    stroke-style: center;
     horizontal-alignment: center;
     vertical-alignment: center;
 }
@@ -200,23 +205,58 @@ component Btn inherits Rectangle {
 }
 
 // Square icon-only button.
+// Pressing here moves the window, like a title bar (the app has none; see src/frame.rs).
+// Put it *under* other content: buttons on top still get their clicks.
+component DragArea inherits TouchArea {
+    callback drag();
+    pointer-event(e) => {
+        if e.button == PointerEventButton.left && e.kind == PointerEventKind.down { root.drag(); }
+    }
+}
+
+// Minimise / maximise / close in the window's top-right corner, sized like Windows 11's.
+component CaptionButton inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> danger;   // close: red on hover
+    callback clicked();
+    width: 46px;
+    height: 32px;
+    border-radius: 6px; // it sits inside the top bar, not in the window corner
+    background: touch.pressed ? (root.danger ? #b02a1e : #ffffff0d)
+        : touch.has-hover ? (root.danger ? #c42b1c : #ffffff14) : transparent;
+    touch := TouchArea { clicked => { root.clicked(); } }
+    Icon {
+        text: root.glyph;
+        font-family: Theme.icons;
+        font-size: 10px;
+        color: root.danger && touch.has-hover ? #ffffff : Theme.text2;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 component IconButton inherits Rectangle {
     in property <string> icon;
     in property <color> hover-color: Theme.text;
     in property <color> hover-bg: #ffffff0f;
+    in property <bool> enabled: true;   // false: dimmed, can't be clicked
+    in property <bool> active;          // its page is open (top bar): accent tint
+    in property <color> idle-color: Theme.text2;  // icon colour when not hovered
+    in property <length> icon-size: 13px;
     out property <bool> hovered: touch.has-hover;
     callback clicked();
     width: 32px;
     height: 32px;
     border-radius: 8px;
-    background: touch.has-hover ? root.hover-bg : transparent;
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    opacity: root.enabled ? 1 : 0.4;
+    background: root.active ? #c9644224 : touch.has-hover ? root.hover-bg : transparent;
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; clicked => { root.clicked(); } }
     Icon {
         width: parent.width;
         height: parent.height;
         text: root.icon;
-        font-size: 13px;
-        color: touch.has-hover ? root.hover-color : Theme.muted;
+        font-size: root.icon-size;
+        color: root.active ? Theme.sky : touch.has-hover ? root.hover-color : root.idle-color;
     }
 }
 
@@ -269,7 +309,7 @@ component Field inherits Rectangle {
         padding-left: root.icon != "" ? 10px : 12px;
         padding-right: 8px;
         spacing: 8px;
-        if root.icon != "": Icon { text: root.icon; font-size: 12px; color: Theme.faint; width: 14px; }
+        if root.icon != "": Icon { text: root.icon; font-size: 12px; color: Theme.text3; width: 14px; }
         Rectangle {
             horizontal-stretch: 1;
             clip: true; // long text (e.g. a full path) stays inside the box instead of spilling past it
@@ -395,7 +435,7 @@ component NavItem inherits Rectangle {
     if root.collapsed: Icon {
         text: root.icon;
         font-size: 15px;
-        color: root.selected ? Theme.sky : Theme.faint;
+        color: root.selected ? Theme.sky : Theme.text3;
     }
     // A dot on the icon carries a warning badge while collapsed.
     if root.collapsed && root.badge-warn && root.badge != "": Rectangle {
@@ -414,7 +454,7 @@ component NavItem inherits Rectangle {
             text: root.icon;
             width: 16px;
             font-size: 15px;
-            color: root.selected ? Theme.sky : Theme.faint;
+            color: root.selected ? Theme.sky : Theme.text3;
         }
         Text {
             text: root.label;
@@ -458,12 +498,12 @@ component NavSection inherits Rectangle {
 }
 
 // Page title + one-line description.
+// The top of a page: its one-line description. The page's name is in the top bar, so it isn't
+// repeated here (`title` is kept for reference only).
 component PageHeader inherits VerticalLayout {
     in property <string> title;
     in property <string> subtitle;
-    spacing: 2px;
-    Text { text: root.title; font-size: 20px; font-weight: 600; color: Theme.text; }
-    if root.subtitle != "": Text { text: root.subtitle; font-size: 12.5px; color: Theme.muted; wrap: word-wrap; }
+    if root.subtitle != "": Text { text: root.subtitle; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
 }
 
 // Quick-start card in an empty chat.
@@ -799,6 +839,17 @@ export component AppWindow inherits Window {
     callback confirm(bool);
     callback clear-chat();
 
+    // The window has no Windows title bar (src/frame.rs): these drive its own buttons.
+    in property <bool> win-maximized;
+    callback win-drag();
+    callback win-minimize();
+    callback win-toggle-maximize();
+    callback win-close();
+    // Height of the top bar and of the sidebar's header: their bottom lines meet.
+    property <length> top-bar-h: 52px;
+    // The sidebar's header (computer name): taller, so the name and OS line have room.
+    property <length> side-head-h: 76px;
+
     // Width of the chat column: messages, suggestions and the message box line up.
 
     // UI-only state.
@@ -848,21 +899,27 @@ export component AppWindow inherits Window {
             background: Theme.sidebar;
             clip: true;
             Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line-soft; }
+            // The sidebar's header (computer name) moves the window, like the top bar beside it.
+            DragArea { y: 0px; height: root.side-head-h; drag => { root.win-drag(); } }
             VerticalLayout {
                 padding-left: 18px;
                 padding-right: 18px;
-                padding-top: 16px;
+                padding-top: 0px;
                 padding-bottom: 0px;
-                spacing: 6px;
+                spacing: 8px; // room between the pages
 
-                // This computer, and the collapse arrow.
+                // This computer, and the collapse arrow. Taller than the top bar for breathing room;
+                // the name and the arrow line up with the page title beside them.
                 HorizontalLayout {
+                    height: root.side-head-h;
+                    padding-top: (root.top-bar-h - 28px) / 2; // arrow centred on the page title
                     padding-left: root.sidebar-collapsed ? 0px : 4px;
-                    padding-bottom: 14px;
                     spacing: 8px;
                     if !root.sidebar-collapsed: VerticalLayout {
                         horizontal-stretch: 1;
-                        spacing: 3px;
+                        alignment: start;
+                        padding-top: 3px; // name centred on the page title too
+                        spacing: 5px;
                         HorizontalLayout {
                             spacing: 8px;
                             alignment: start;
@@ -896,7 +953,7 @@ export component AppWindow inherits Window {
                         if root.host-os != "": Text { text: root.host-os; font-size: 12.5px; color: Theme.muted; overflow: elide; }
                     }
                     VerticalLayout {
-                        alignment: center;
+                        alignment: start;
                         IconButton {
                             width: root.sidebar-collapsed ? 44px : 28px;
                             height: 28px;
@@ -905,8 +962,7 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                Rectangle { height: 1px; background: Theme.line-soft; }
-                Rectangle { height: 10px; }
+                Rectangle { height: 14px; } // the pages start a little below the header
 
                 if !root.sidebar-collapsed: NavSection { text: "Workspace"; }
                 if root.sidebar-collapsed: Rectangle { height: 22px; }
@@ -934,17 +990,7 @@ export component AppWindow inherits Window {
                     badge: root.hist-total > 0 ? "" + root.hist-total : "";
                     selected: root.page == "history"; clicked => { root.page = "history"; }
                 }
-
-                Rectangle { height: 10px; }
-                if !root.sidebar-collapsed: NavSection { text: "System"; }
-                if root.sidebar-collapsed: Rectangle { height: 22px; }
-                NavItem {
-                    collapsed: root.sidebar-collapsed;
-                    label: "Tools & Safety"; icon: "\u{E90F}";
-                    badge: root.tools.length > 0 ? "" + root.tools.length : "";
-                    selected: root.page == "tools"; clicked => { root.page = "tools"; }
-                }
-                NavItem { collapsed: root.sidebar-collapsed; label: "About"; icon: "\u{E946}"; selected: root.page == "about"; clicked => { root.page = "about"; } }
+                // Tools & Safety and About open from the icons in the top bar.
 
                 Rectangle { vertical-stretch: 1; }
 
@@ -1002,34 +1048,81 @@ export component AppWindow inherits Window {
             }
         }
 
+        VerticalLayout {
+        horizontal-stretch: 1;
+
+        // ---- Top bar: page title, page buttons, window buttons ------------
+        // At the very top of the window (there's no Windows title bar), so it also moves the
+        // window. Same height as the sidebar's header, so their lines meet.
+        Rectangle {
+            height: root.top-bar-h;
+            DragArea { drag => { root.win-drag(); } }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line-soft; }
+            HorizontalLayout {
+                padding-left: 24px;
+                // Room on the right for the window buttons (drawn on top of everything, below).
+                padding-right: 138px + 8px;
+                spacing: 4px;
+                Text {
+                    text: root.page == "chat" ? "Assistant chat"
+                        : root.page == "monitor" ? "Monitor"
+                        : root.page == "shortcuts" ? "Shortcuts"
+                        : root.page == "history" ? "History"
+                        : root.page == "tools" ? "Tools & Safety"
+                        : "About";
+                    font-size: 15px; font-weight: 600; color: Theme.text;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                // Chat only: start a new conversation.
+                if root.page == "chat": VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: "\u{E72C}"; // Refresh
+                        idle-color: Theme.text2;
+                        icon-size: 15px;
+                        enabled: !root.busy && root.messages.length > 0;
+                        clicked => { root.clear-chat(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: "\u{E90F}"; // Repair (Tools & Safety)
+                        idle-color: Theme.text2;
+                        icon-size: 15px;
+                        active: root.page == "tools";
+                        clicked => { root.page = "tools"; }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: "\u{E946}"; // Info (About)
+                        idle-color: Theme.text2;
+                        icon-size: 15px;
+                        active: root.page == "about";
+                        clicked => { root.page = "about"; }
+                    }
+                }
+                // Separator between the page buttons and the window buttons.
+                Rectangle {
+                    width: 17px;
+                    Rectangle { width: 1px; height: 20px; background: #ffffff26; }
+                }
+            }
+        }
+
         // ---- Pages (stacked; only the selected one is visible) ---------
         Rectangle {
-        horizontal-stretch: 1;
+        vertical-stretch: 1;
 
         // ---- Chat ------------------------------------------------------
         VerticalLayout {
             width: parent.width;
             height: parent.height;
             visible: root.page == "chat";
-
-            // Header: title on the left, Reset chat on the right, a line under it.
-            HorizontalLayout {
-                height: 58px;
-                padding-left: 24px;
-                padding-right: 20px;
-                Text { text: "Assistant chat"; font-size: 15px; font-weight: 600; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
-                VerticalLayout {
-                    alignment: center;
-                    Btn {
-                        text: "Reset chat";
-                        icon: "\u{E72C}";
-                        icon-color: Theme.muted;
-                        enabled: !root.busy && root.messages.length > 0;
-                        clicked => { root.clear-chat(); }
-                    }
-                }
-            }
-            Rectangle { height: 1px; background: Theme.line-soft; }
 
         VerticalLayout {
             vertical-stretch: 1;
@@ -1180,7 +1273,7 @@ export component AppWindow inherits Window {
                                             if m.count > 0: Icon {
                                                 text: m.open ? "\u{E70D}" : "\u{E76C}"; // chevron down / right
                                                 font-size: 9px;
-                                                color: hover.has-hover ? Theme.text3 : Theme.faint;
+                                                color: hover.has-hover ? Theme.text2 : Theme.text3;
                                             }
                                         }
                                         hover := TouchArea {
@@ -1387,7 +1480,7 @@ export component AppWindow inherits Window {
                                     property <bool> can-send: !root.busy && root.ai-ready && input.text != "";
                                     property <bool> can-stop: root.busy && root.ai-ready;
                                     property <bool> active: self.can-send || self.can-stop;
-                                    property <color> ink: !self.active ? #5e5d59 : send-touch.has-hover ? #ffffff : #c2c0b6;
+                                    property <color> ink: !self.active ? #5e5d59 : send-touch.has-hover ? #ffffff : #faf9f5;
                                     width: 36px;
                                     height: 36px;
                                     send-touch := TouchArea {
@@ -2700,6 +2793,7 @@ export component AppWindow inherits Window {
             }
         }
         }
+        } // top bar + pages
     }
 
     // ---- Floating button (every page but Chat, which has Reset chat) ----
@@ -3117,5 +3211,16 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    // ---- Window buttons: top-right, centred in the top bar, above everything (dialogs too) ----
+    HorizontalLayout {
+        x: root.width - 138px - 8px;
+        y: (root.top-bar-h - 32px) / 2;
+        width: 138px;
+        height: 32px;
+        CaptionButton { glyph: "\u{E921}"; clicked => { root.win-minimize(); } }
+        CaptionButton { glyph: root.win-maximized ? "\u{E923}" : "\u{E922}"; clicked => { root.win-toggle-maximize(); } }
+        CaptionButton { glyph: "\u{E8BB}"; danger: true; clicked => { root.win-close(); } }
     }
 }
