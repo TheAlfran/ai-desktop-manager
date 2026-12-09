@@ -383,13 +383,15 @@ component NavItem inherits Rectangle {
     in property <string> badge;          // small text on the right ("430", "Low D:\")
     in property <bool> badge-warn;       // amber, bold badge instead of a quiet count
     in property <bool> collapsed;        // icon only (narrow sidebar)
+    in property <bool> enabled: true;    // false: greyed out and can't be clicked
     callback clicked();
     height: 42px;
     border-radius: 12px;
     border-width: 1px;
+    opacity: root.enabled ? 1 : 0.4;
     border-color: root.selected ? #d9775740 : transparent;
     background: root.selected ? #c9644224 : touch.has-hover ? Theme.hover : transparent;
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; clicked => { root.clicked(); } }
     if root.collapsed: Icon {
         text: root.icon;
         font-size: 15px;
@@ -908,7 +910,17 @@ export component AppWindow inherits Window {
 
                 if !root.sidebar-collapsed: NavSection { text: "Workspace"; }
                 if root.sidebar-collapsed: Rectangle { height: 22px; }
-                NavItem { collapsed: root.sidebar-collapsed; label: "Chat"; icon: "\u{E8BD}"; selected: root.page == "chat"; clicked => { root.page = "chat"; } }
+                // Off (greyed, not clickable) once the check finds Claude Code missing or signed out;
+                // the Account box below has "Check again", which turns it back on.
+                NavItem {
+                    collapsed: root.sidebar-collapsed;
+                    label: "Chat";
+                    icon: "\u{E8BD}";
+                    selected: root.page == "chat";
+                    enabled: !root.auth-checked || root.ai-ready;
+                    badge: root.auth-checked && !root.ai-ready ? "Off" : "";
+                    clicked => { root.page = "chat"; }
+                }
                 NavItem { collapsed: root.sidebar-collapsed; label: "Monitor"; icon: "\u{E9D2}"; selected: root.page == "monitor"; clicked => { root.page = "monitor"; } }
                 NavItem {
                     collapsed: root.sidebar-collapsed;
@@ -2692,7 +2704,8 @@ export component AppWindow inherits Window {
 
     // ---- Floating button (every page but Chat, which has Reset chat) ----
     // "New chat" everywhere, except on Shortcuts, where it's "Add shortcut" (that page has no header).
-    if root.page != "chat": fab := Rectangle {
+    // "New chat" is hidden while the AI assistant is off; "Add shortcut" always shows.
+    if root.page == "shortcuts" || (root.page != "chat" && root.ai-ready): fab := Rectangle {
         property <bool> add-mode: root.page == "shortcuts";
         width: fab-row.preferred-width;
         height: 42px;
