@@ -32,6 +32,7 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("photo-sorter", include_str!("../skills/photo-sorter.md")),
     ("explain-file", include_str!("../skills/explain-file.md")),
     ("archive-old-files", include_str!("../skills/archive-old-files.md")),
+    ("add-shortcuts", include_str!("../skills/add-shortcuts.md")),
 ];
 
 /// Starting point for new skills. Copied into the folder but never offered to Claude.

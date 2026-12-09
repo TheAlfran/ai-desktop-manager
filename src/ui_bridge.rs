@@ -80,6 +80,14 @@ impl Ui {
         self.with(move |ui| push_now(&ui, role, &text));
     }
 
+    /// Re-reads shortcuts.json into the Shortcuts page (and fetches any new app icons).
+    pub fn refresh_shortcuts(&self) {
+        self.with(|ui| {
+            crate::refresh_shortcuts(&ui);
+            crate::load_shortcut_icons(&ui.as_weak());
+        });
+    }
+
     pub fn set_busy(&self, busy: bool) {
         self.with(move |ui| ui.set_busy(busy));
     }

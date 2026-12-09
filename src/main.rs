@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent;
+mod autostart;
 mod auth;
 mod bridge;
 mod claude;
@@ -11,7 +12,10 @@ mod downloads;
 mod history;
 mod locate;
 mod monitor;
+mod running;
 mod safety;
+mod shortcuts;
+mod single_instance;
 mod skills;
 mod tools;
 mod ui_bridge;
@@ -104,6 +108,79 @@ fn rule_change(weak: &slint::Weak<AppWindow>, result: anyhow::Result<()>) {
     }
 }
 
+/// Re-reads the saved shortcuts into the Shortcuts page, each placed in its grid cell.
+fn refresh_shortcuts(ui: &AppWindow) {
+    let items = shortcuts::list();
+    let cells = shortcuts::layout(&items, shortcuts::GRID_COLS);
+    let rows = cells.iter().map(|(_, r)| r + 1).max().unwrap_or(0);
+    let list: Vec<ShortcutInfo> = items
+        .into_iter()
+        .zip(cells)
+        .map(|(s, (col, row))| {
+            let is_running = running::is_running(&s.id);
+            // Commands always get the page's built-in terminal icon, not the program's own
+            // (wt.exe, wsl.exe…: the same few programs run many different commands).
+            let icon = if s.args.is_empty() {
+                shortcuts::cached_icon(&s.target).and_then(|p| slint::Image::load_from_path(&p).ok())
+            } else {
+                None
+            };
+            ShortcutInfo {
+                id: s.id.into(),
+                name: s.name.into(),
+                kind: shortcuts::kind_of(&s.target, &s.args).into(),
+                target: s.target.into(),
+                args: s.args.into(),
+                has_icon: icon.is_some(),
+                icon: icon.unwrap_or_default(),
+                col: col as i32,
+                row: row as i32,
+                running: is_running,
+            }
+        })
+        .collect();
+    ui.set_shortcut_rows(rows as i32);
+    ui.set_shortcuts(ModelRc::from(Rc::new(VecModel::from(list))));
+}
+
+/// Updates just the tiles' "running" flags in place (replacing the model would interrupt a drag).
+fn apply_running(ui: &AppWindow) {
+    let model = ui.get_shortcuts();
+    for i in 0..model.row_count() {
+        if let Some(mut row) = model.row_data(i) {
+            let now = running::is_running(&row.id);
+            if row.running != now {
+                row.running = now;
+                model.set_row_data(i, row);
+            }
+        }
+    }
+}
+
+/// Extracts any app icons that aren't cached yet on a plain thread (it starts PowerShell),
+/// then redraws the page with them.
+fn load_shortcut_icons(weak: &slint::Weak<AppWindow>) {
+    let weak = weak.clone();
+    let targets: Vec<String> =
+        shortcuts::list().into_iter().filter(|s| s.args.is_empty()).map(|s| s.target).collect();
+    std::thread::spawn(move || {
+        if shortcuts::ensure_icons(&targets) {
+            let _ = weak.upgrade_in_event_loop(|ui| refresh_shortcuts(&ui));
+        }
+    });
+}
+
+/// Runs a shortcut change, shows any error in the status bar, then refreshes the list.
+fn shortcut_change(weak: &slint::Weak<AppWindow>, result: anyhow::Result<()>) {
+    if let Some(ui) = weak.upgrade() {
+        if let Err(e) = result {
+            ui.set_status(format!("Couldn't save the shortcut: {e:#}").into());
+        }
+        refresh_shortcuts(&ui);
+    }
+    load_shortcut_icons(weak);
+}
+
 /// Re-reads the skills folder into the Tools page.
 fn refresh_skills(ui: &AppWindow) {
     let list: Vec<SkillInfo> = skills::list()
@@ -184,6 +261,12 @@ fn main() -> anyhow::Result<()> {
         return bridge::run_mcp_server();
     }
 
+    // Already open? Show that window instead of starting a second copy.
+    let instance = match single_instance::claim() {
+        single_instance::Start::First(listener) => listener,
+        single_instance::Start::AlreadyRunning => return Ok(()),
+    };
+
     load_env_files();
     // Slint's GPU renderer keeps ~100 MB of driver memory around; this UI is plain text and
     // bars, so draw on the CPU instead (~30 MB). Set SLINT_BACKEND=winit (in .env) to go back.
@@ -201,10 +284,111 @@ fn main() -> anyhow::Result<()> {
     }
     refresh_skills(&ui);
     refresh_rules(&ui);
+    refresh_shortcuts(&ui);
+    load_shortcut_icons(&ui.as_weak());
+
+    instance.listen({
+        let weak = ui.as_weak();
+        move || {
+            let _ = weak.upgrade_in_event_loop(|ui| {
+                let _ = ui.show();
+                ui.window().set_minimized(false);
+                single_instance::bring_to_front();
+            });
+        }
+    });
+
+    ui.on_open_shortcut({
+        let weak = ui.as_weak();
+        move |target, args| {
+            let item = shortcuts::list()
+                .into_iter()
+                .find(|s| s.target == target.as_str() && s.args == args.as_str())
+                .unwrap_or_else(|| shortcuts::Shortcut {
+                    id: String::new(),
+                    name: target.to_string(),
+                    target: target.to_string(),
+                    args: args.to_string(),
+                    pos: None,
+                });
+            let weak = weak.clone();
+            // Off the UI thread: it looks through other apps' and File Explorer's windows.
+            std::thread::spawn(move || {
+                let msg = running::open(&item);
+                let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status(msg.into()));
+            });
+        }
+    });
+    ui.on_quit_shortcut({
+        let weak = ui.as_weak();
+        move |id, force| {
+            let Some(item) = shortcuts::list().into_iter().find(|s| s.id == id.as_str()) else { return };
+            let weak = weak.clone();
+            // Off the UI thread: it talks to File Explorer and other apps' windows.
+            std::thread::spawn(move || {
+                let msg = running::quit(&item, force);
+                let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status(msg.into()));
+            });
+        }
+    });
+    running::start({
+        let weak = ui.as_weak();
+        move || {
+            let _ = weak.upgrade_in_event_loop(|ui| apply_running(&ui));
+        }
+    });
+    ui.on_save_shortcut({
+        let weak = ui.as_weak();
+        move |id, name, target, args| shortcut_change(&weak, shortcuts::upsert(&id, &name, &target, &args))
+    });
+    ui.on_delete_shortcut({
+        let weak = ui.as_weak();
+        move |id| shortcut_change(&weak, shortcuts::delete(&id))
+    });
+    ui.on_move_shortcut({
+        let weak = ui.as_weak();
+        move |id, col, row| {
+            let result = shortcuts::move_to(&id, col.max(0) as u32, row.max(0) as u32, shortcuts::GRID_COLS);
+            shortcut_change(&weak, result)
+        }
+    });
+    ui.on_pick_shortcut_folder({
+        let weak = ui.as_weak();
+        move || {
+            if let (Some(path), Some(ui)) = (shortcuts::pick_folder(), weak.upgrade()) {
+                ui.set_shortcut_edit_target(path.into());
+            }
+        }
+    });
+    ui.on_pick_shortcut_file({
+        let weak = ui.as_weak();
+        move || {
+            if let (Some(path), Some(ui)) = (shortcuts::pick_file(), weak.upgrade()) {
+                ui.set_shortcut_edit_target(path.into());
+            }
+        }
+    });
 
     ui.on_toggle_rule({
         let weak = ui.as_weak();
         move |id, on| rule_change(&weak, custom_rules::set_enabled(&id, on))
+    });
+
+    ui.set_autostart(autostart::is_enabled());
+    ui.set_autostart_dev(autostart::is_dev_build());
+    ui.on_set_autostart({
+        let weak = ui.as_weak();
+        move |on| {
+            let Some(ui) = weak.upgrade() else { return };
+            match autostart::set(on) {
+                Ok(()) => ui.set_status(
+                    if on { "AI Desktop Manager will open when you sign in to Windows." } else { "AI Desktop Manager won't open at sign-in." }.into(),
+                ),
+                Err(e) => ui.set_status(format!("Couldn't change Start with Windows: {e:#}").into()),
+            }
+            // Show what's really set, not what was clicked.
+            ui.set_autostart(autostart::is_enabled());
+        }
     });
     ui.on_save_rule({
         let weak = ui.as_weak();

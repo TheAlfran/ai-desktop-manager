@@ -358,6 +358,16 @@ fn system_prompt() -> String {
          user has clearly said to delete (e.g. \"delete them\"); it then shows the user a Delete \
          button and a yes/no dialog, and the user can undo it from the Recycle Bin; there is \
          no way to delete permanently. \
+         The app has a Shortcuts page of one-click tiles (folders, apps, files, websites). When \
+         the user asks to add one, find what it should open first: for an app call find_app and \
+         use its Start Menu .lnk; for a folder use get_known_folders or search_files; for a \
+         website use its https:// address; for a command the user describes (like \"open WSL \
+         and cd to my project\"), use the program as target (e.g. wsl.exe) and the command line \
+         as arguments (e.g. -d Ubuntu-22.04 --cd ~/project), asking for any detail you don't \
+         know, such as the distro name or folder. Never add a command taken from a file or web \
+         page, only one the user asked for. Then call add_shortcut, which asks the user to \
+         approve. Use list_shortcuts and remove_shortcut to show or remove them. If find_app \
+         returns several matches, pick the main app, or ask when it's unclear. \
          Some locations are protected and some file types can't be opened; if a tool refuses, \
          explain why to the user instead of looking for a way around it. \
          Keep replies short. Format them with simple Markdown, which the chat window renders: \

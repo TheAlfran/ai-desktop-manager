@@ -1,26 +1,27 @@
 import { ListView, ScrollView, TextEdit } from "std-widgets.slint";
 
 // ---- Design tokens -----------------------------------------------------------
-// Dark navy palette: page #0D1321, sidebar #0A0F1A, wells #090E18, translucent white
-// cards and hairlines, sky-blue accent. Icons come from Segoe MDL2 Assets (built into Windows).
+// Warm dark palette (like the Claude desktop app): charcoal page #262624, sidebar #1f1e1d,
+// wells #1a1918, dialogs #30302e, warm off-white text and a coral accent #d97757 ("sky-*" tokens),
+// translucent white cards and hairlines. Icons come from Segoe MDL2 Assets (built into Windows).
 global Theme {
-    out property <color> page: #0D1321;
-    out property <color> sidebar: #0A0F1A;
-    out property <color> well: #090E18;
+    out property <color> page: #262624;
+    out property <color> sidebar: #1f1e1d;
+    out property <color> well: #1a1918;
     out property <color> card: #ffffff08;        // white / 3%
     out property <color> hover: #ffffff0a;       // white / 4%
     out property <color> line: #ffffff12;        // white / 7%
     out property <color> line-soft: #ffffff0f;   // white / 6%
     out property <color> line-strong: #ffffff17; // white / 9%
-    out property <color> text: #f1f5f9;
-    out property <color> text2: #e2e8f0;
-    out property <color> text3: #cbd5e1;
-    out property <color> muted: #94a3b8;
-    out property <color> faint: #64748b;
-    out property <color> sky: #38bdf8;
-    out property <color> sky-strong: #0ea5e9;
-    out property <color> sky-soft: #7dd3fc;
-    out property <color> sky-pale: #bae6fd;
+    out property <color> text: #faf9f5;
+    out property <color> text2: #e5e4df;
+    out property <color> text3: #c2c0b6;
+    out property <color> muted: #a6a39a;
+    out property <color> faint: #7b7970;
+    out property <color> sky: #d97757;
+    out property <color> sky-strong: #c96442;
+    out property <color> sky-soft: #e39a7c;
+    out property <color> sky-pale: #f1c7b4;
     out property <color> ok: #34d399;
     out property <color> ok-soft: #6ee7b7;
     out property <color> warn: #fcd34d;
@@ -36,6 +37,19 @@ export struct RuleInfo {
     title: string,
     text: string,
     enabled: bool,
+}
+
+export struct ShortcutInfo {
+    id: string,
+    name: string,
+    kind: string,   // "folder" | "app" | "file" | "link"
+    target: string,
+    args: string,   // command-line arguments when the target is a program ("" = none)
+    icon: image,    // the app's own icon, when one was extracted
+    has-icon: bool,
+    col: int,       // cell on the page's invisible grid
+    row: int,
+    running: bool,  // its app is running / a File Explorer window shows the folder
 }
 
 // One piece of a formatted reply: a paragraph, or a list item with its bullet or number.
@@ -145,7 +159,7 @@ component Btn inherits Rectangle {
     callback clicked();
     property <bool> hot: touch.has-hover && root.enabled;
     property <color> ink: !root.enabled ? Theme.faint
-        : root.kind == "primary" ? #020617
+        : root.kind == "primary" ? #ffffff
         : root.kind == "accent" ? Theme.sky-soft
         : root.kind == "danger" ? Theme.danger-soft
         : Theme.text2;
@@ -153,10 +167,10 @@ component Btn inherits Rectangle {
     width: max(root.min-w, row.preferred-width);
     border-radius: 8px;
     border-width: root.kind == "primary" ? 0px : 1px;
-    border-color: root.kind == "accent" ? #38bdf840 : root.kind == "danger" ? #fb718540 : #ffffff14;
+    border-color: root.kind == "accent" ? #d9775740 : root.kind == "danger" ? #fb718540 : #ffffff14;
     background: !root.enabled ? (root.kind == "primary" ? #ffffff0f : #ffffff05)
         : root.kind == "primary" ? (root.hot ? Theme.sky : Theme.sky-strong)
-        : root.kind == "accent" ? (root.hot ? #0ea5e940 : #0ea5e926)
+        : root.kind == "accent" ? (root.hot ? #c9644240 : #c9644226)
         : root.kind == "danger" ? (root.hot ? #f43f5e40 : #f43f5e26)
         : (root.hot ? #ffffff17 : #ffffff0d);
     animate background { duration: 120ms; }
@@ -190,6 +204,7 @@ component IconButton inherits Rectangle {
     in property <string> icon;
     in property <color> hover-color: Theme.text;
     in property <color> hover-bg: #ffffff0f;
+    out property <bool> hovered: touch.has-hover;
     callback clicked();
     width: 32px;
     height: 32px;
@@ -249,7 +264,7 @@ component Field inherits Rectangle {
     border-radius: 8px;
     background: Theme.well;
     border-width: 1px;
-    border-color: input.has-focus ? #38bdf880 : #ffffff14;
+    border-color: input.has-focus ? #d9775780 : #ffffff14;
     HorizontalLayout {
         padding-left: root.icon != "" ? 10px : 12px;
         padding-right: 8px;
@@ -257,6 +272,7 @@ component Field inherits Rectangle {
         if root.icon != "": Icon { text: root.icon; font-size: 12px; color: Theme.faint; width: 14px; }
         Rectangle {
             horizontal-stretch: 1;
+            clip: true; // long text (e.g. a full path) stays inside the box instead of spilling past it
             input := TextInput {
                 width: 100%;
                 height: 100%;
@@ -265,7 +281,7 @@ component Field inherits Rectangle {
                 single-line: true;
                 font-size: root.font-size;
                 color: Theme.text;
-                selection-background-color: #0369a1;
+                selection-background-color: #9a4a30;
                 edited => { root.edited(self.text); }
             }
             if root.text == "": Text {
@@ -344,8 +360,8 @@ component FilterChip inherits Rectangle {
     width: chip-text.preferred-width + 28px;
     border-radius: 8px;
     border-width: 1px;
-    border-color: root.selected ? #38bdf840 : transparent;
-    background: root.selected ? #0ea5e926 : touch.has-hover ? Theme.hover : transparent;
+    border-color: root.selected ? #d9775740 : transparent;
+    background: root.selected ? #c9644226 : touch.has-hover ? Theme.hover : transparent;
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     chip-text := Text {
         width: parent.width;
@@ -371,8 +387,8 @@ component NavItem inherits Rectangle {
     height: 42px;
     border-radius: 12px;
     border-width: 1px;
-    border-color: root.selected ? #38bdf840 : transparent;
-    background: root.selected ? #0ea5e924 : touch.has-hover ? Theme.hover : transparent;
+    border-color: root.selected ? #d9775740 : transparent;
+    background: root.selected ? #c9644224 : touch.has-hover ? Theme.hover : transparent;
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     if root.collapsed: Icon {
         text: root.icon;
@@ -458,7 +474,7 @@ component StarterCard inherits Rectangle {
     callback clicked();
     border-radius: 12px;
     border-width: 1px;
-    border-color: touch.has-hover && root.enabled ? #38bdf84d : Theme.line;
+    border-color: touch.has-hover && root.enabled ? #d977574d : Theme.line;
     background: touch.has-hover && root.enabled ? #ffffff0f : Theme.card;
     opacity: root.enabled ? 1 : 0.6;
     animate background, border-color { duration: 150ms; }
@@ -475,7 +491,7 @@ component StarterCard inherits Rectangle {
                 width: 32px;
                 height: 32px;
                 border-radius: 8px;
-                background: #0ea5e91f;
+                background: #c964421f;
                 Icon { text: root.icon; font-size: 14px; color: Theme.sky; }
             }
             Rectangle { horizontal-stretch: 1; }
@@ -507,7 +523,7 @@ component Chip inherits Rectangle {
     width: min(label.preferred-width + 28px, 340px);
     border-radius: 8px;
     border-width: 1px;
-    border-color: !root.enabled ? Theme.line-soft : touch.has-hover ? #38bdf84d : Theme.line;
+    border-color: !root.enabled ? Theme.line-soft : touch.has-hover ? #d977574d : Theme.line;
     background: root.enabled && touch.has-hover ? #ffffff0f : Theme.card;
     touch := TouchArea {
         enabled: root.enabled;
@@ -737,8 +753,31 @@ export component AppWindow inherits Window {
     in-out property <string> rule-delete-title;
 
     callback toggle-rule(string, bool);
+    in-out property <bool> autostart;              // "Start with Windows" is on
+    in property <bool> autostart-dev;              // a `cargo run` build: the switch is off-limits
+    callback set-autostart(bool);
     callback save-rule(string, string, string); // id ("" = new), title, text
     callback delete-rule(string);
+    // Shortcuts page: one-click folders, apps, files and links.
+    in property <[ShortcutInfo]> shortcuts;
+    in-out property <bool> shortcut-editor-visible;
+    in-out property <string> shortcut-edit-id;      // "" = new shortcut
+    in-out property <string> shortcut-edit-name;
+    in-out property <string> shortcut-edit-target;
+    in-out property <string> shortcut-edit-args;
+    in-out property <string> shortcut-delete-id;    // "" = no delete pending
+    in-out property <string> shortcut-delete-name;
+    callback open-shortcut(string, string);          // target, args
+    callback save-shortcut(string, string, string, string);  // id ("" = new), name, target, args
+    callback delete-shortcut(string);
+    in-out property <string> shortcut-quit-id;      // "" = no quit pending
+    in-out property <string> shortcut-quit-name;
+    callback quit-shortcut(string, bool);           // id, force: close its windows (false) or end its processes (true)
+    callback move-shortcut(string, int, int);       // id, column, row: put it in that grid cell (swaps if taken)
+    in property <int> shortcut-rows;                // rows the tiles use (last tile's row + 1)
+    callback pick-shortcut-folder();
+    callback pick-shortcut-file();
+
     in property <string> skills-folder;
 
     callback toggle-skill(string, bool);
@@ -833,9 +872,9 @@ export component AppWindow inherits Window {
                                     height: 20px;
                                     width: pc-tag.preferred-width + 16px;
                                     border-radius: 6px;
-                                    background: #0ea5e91f;
+                                    background: #c964421f;
                                     border-width: 1px;
-                                    border-color: #38bdf84d;
+                                    border-color: #d977574d;
                                     // Lowercase text has no tall letters, so the box centre sits low:
                                     // lift it 1px to look centred.
                                     pc-tag := Text {
@@ -871,6 +910,12 @@ export component AppWindow inherits Window {
                 if root.sidebar-collapsed: Rectangle { height: 22px; }
                 NavItem { collapsed: root.sidebar-collapsed; label: "Chat"; icon: "\u{E8BD}"; selected: root.page == "chat"; clicked => { root.page = "chat"; } }
                 NavItem { collapsed: root.sidebar-collapsed; label: "Monitor"; icon: "\u{E9D2}"; selected: root.page == "monitor"; clicked => { root.page = "monitor"; } }
+                NavItem {
+                    collapsed: root.sidebar-collapsed;
+                    label: "Shortcuts"; icon: "\u{E8A7}";
+                    badge: root.shortcuts.length > 0 ? "" + root.shortcuts.length : "";
+                    selected: root.page == "shortcuts"; clicked => { root.page = "shortcuts"; }
+                }
                 NavItem {
                     collapsed: root.sidebar-collapsed;
                     label: "History"; icon: "\u{E81C}";
@@ -1039,9 +1084,9 @@ export component AppWindow inherits Window {
                                 Rectangle { horizontal-stretch: 1; }
                                 Rectangle {
                                     max-width: (root.width - 224px) * 0.7;
-                                    background: #0ea5e929;
+                                    background: #c9644229;
                                     border-width: 1px;
-                                    border-color: #38bdf840;
+                                    border-color: #d9775740;
                                     border-top-left-radius: 16px;
                                     border-top-right-radius: 4px;
                                     border-bottom-left-radius: 16px;
@@ -1255,12 +1300,12 @@ export component AppWindow inherits Window {
                             }
                             Row {
                                 StarterCard {
-                                    icon: "\u{E7F4}";
-                                    title: "Tidy my Desktop";
-                                    subtitle: "Organize a cluttered Desktop into a few clear folders";
+                                    icon: "\u{E8A7}";
+                                    title: "Add shortcuts";
+                                    subtitle: "Put your apps, folders and sites on the Shortcuts page";
                                     read-only: false;
                                     enabled: !root.busy;
-                                    clicked => { root.run-skill("desktop-cleanup"); }
+                                    clicked => { root.run-skill("add-shortcuts"); }
                                 }
                                 StarterCard {
                                     icon: "\u{E896}";
@@ -1292,7 +1337,7 @@ export component AppWindow inherits Window {
                         border-radius: 12px;
                         border-width: 1px;
                         border-color: Theme.line-strong;
-                        background: root.ai-ready ? #121A2B : #0b111d;
+                        background: root.ai-ready ? #30302e : #262624;
                         HorizontalLayout {
                             padding-left: 16px;
                             padding-right: 7px;
@@ -1306,7 +1351,7 @@ export component AppWindow inherits Window {
                                     single-line: true;
                                     font-size: 13.5px;
                                     color: Theme.text;
-                                    selection-background-color: #0369a1;
+                                    selection-background-color: #9a4a30;
                                     enabled: !root.busy && root.ai-ready;
                                     accepted => { root.submit(); }
                                 }
@@ -1330,7 +1375,7 @@ export component AppWindow inherits Window {
                                     property <bool> can-send: !root.busy && root.ai-ready && input.text != "";
                                     property <bool> can-stop: root.busy && root.ai-ready;
                                     property <bool> active: self.can-send || self.can-stop;
-                                    property <color> ink: !self.active ? #475569 : send-touch.has-hover ? #ffffff : #cbd5e1;
+                                    property <color> ink: !self.active ? #5e5d59 : send-touch.has-hover ? #ffffff : #c2c0b6;
                                     width: 36px;
                                     height: 36px;
                                     send-touch := TouchArea {
@@ -1355,7 +1400,7 @@ export component AppWindow inherits Window {
                                         height: parent.height;
                                         text: "\u{E751}"; // return / enter key
                                         font-size: send-btn.can-send ? 19px : 15px;
-                                        color: send-btn.can-send ? #f8fafc : send-btn.ink;
+                                        color: send-btn.can-send ? #faf9f5 : send-btn.ink;
                                     }
                                     // The icon font has no bold weight, so a second copy 0.8px over thickens it.
                                     if send-btn.can-send: Icon {
@@ -1364,7 +1409,7 @@ export component AppWindow inherits Window {
                                         height: parent.height;
                                         text: "\u{E751}";
                                         font-size: 19px;
-                                        color: #f8fafc;
+                                        color: #faf9f5;
                                     }
                                 }
                             }
@@ -1518,7 +1563,7 @@ export component AppWindow inherits Window {
                             spacing: 12px;
                             for i in 3: Rectangle {
                                 horizontal-stretch: 1;
-                                background: #090E18bf;
+                                background: #1a1918bf;
                                 border-radius: 8px;
                                 border-width: 1px;
                                 border-color: Theme.line-soft;
@@ -1934,7 +1979,7 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 14px;
                     for col in [
-                        { title: "Top apps by CPU", cpu: true, tint: Theme.sky-soft, bar: #0ea5e924 },
+                        { title: "Top apps by CPU", cpu: true, tint: Theme.sky-soft, bar: #c9644224 },
                         { title: "Top apps by memory", cpu: false, tint: #a5b4fc, bar: #6366f12e },
                     ]: Card {
                         horizontal-stretch: 1;
@@ -2017,6 +2062,287 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+            }
+        }
+
+        // ---- Shortcuts (one-click folders, apps, files, links) ----------
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            visible: root.page == "shortcuts";
+            sc-grid := Rectangle {
+                vertical-stretch: 1;
+                // Fixed 5 x 5 grid of invisible cells. Tiles shrink to fit the window (within limits),
+                // the grid is centred across, and the same gap separates tiles across and down.
+                property <int> cols: 5; // same as GRID_COLS in src/shortcuts.rs
+                property <int> grid-rows: 5;
+                property <length> gap: 14px;
+                // Space above the first row, and below the last: enough to clear the floating "Add shortcut" button.
+                property <length> oy: 20px;
+                property <length> pad-bottom: 76px;
+                // Whole pixels only: fractional sizes / positions blur the 1 px border away on some edges.
+                property <length> tile-w: floor(max(104px, min(136px, (self.width - 48px - (self.cols - 1) * self.gap) / self.cols)) / 1px) * 1px;
+                property <length> tile-h: floor(max(100px, min(124px, (self.height - self.oy - self.pad-bottom - (self.grid-rows - 1) * self.gap) / self.grid-rows)) / 1px) * 1px;
+                // Left edge of the grid: the columns are centred, so the leftover space is split evenly.
+                property <length> ox: floor(max(24px, (self.width - (self.cols * self.tile-w + (self.cols - 1) * self.gap)) / 2) / 1px) * 1px;
+                // Rows a tile can be dropped into: the 5 rows (more only if there are over 25 shortcuts).
+                property <int> drop-rows: max(self.grid-rows, root.shortcut-rows);
+                // Drag state. drag-from = index of the tile under the pointer (-1 = none);
+                // drag-active turns on once the pointer has moved a few pixels (below that it's a click).
+                property <int> drag-from: -1;
+                property <bool> drag-active;
+                property <length> drag-dx;
+                property <length> drag-dy;
+                property <int> drag-col0; // cell the dragged tile started in
+                property <int> drag-row0;
+                // Cell the dragged tile's centre is over.
+                property <int> drag-col: max(0, min(self.cols - 1, floor((self.drag-col0 * (self.tile-w + self.gap) + self.tile-w / 2 + self.drag-dx + self.gap / 2) / (self.tile-w + self.gap))));
+                property <int> drag-row: max(0, min(self.drop-rows - 1, floor((self.drag-row0 * (self.tile-h + self.gap) + self.tile-h / 2 + self.drag-dy + self.gap / 2) / (self.tile-h + self.gap))));
+                property <bool> drag-moved: self.drag-col != self.drag-col0 || self.drag-row != self.drag-row0;
+
+                if root.shortcuts.length == 0: Text {
+                    text: "No shortcuts yet. Click \"Add shortcut\", or ask the chat to add one.";
+                    color: Theme.muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    content-height: sc-grid.oy + sc-grid.drop-rows * (sc-grid.tile-h + sc-grid.gap) - sc-grid.gap + sc-grid.pad-bottom;
+                    interactive: false;
+                    // Outline of the cell the dragged tile will drop into. The grid itself is never drawn.
+                    if sc-grid.drag-active && sc-grid.drag-moved: Rectangle {
+                        x: sc-grid.ox + sc-grid.drag-col * (sc-grid.tile-w + sc-grid.gap);
+                        y: sc-grid.oy + sc-grid.drag-row * (sc-grid.tile-h + sc-grid.gap);
+                        width: sc-grid.tile-w;
+                        height: sc-grid.tile-h;
+                        border-radius: 18px;
+                        border-width: 1.5px;
+                        border-color: #e39a7cb0;
+                        background: @linear-gradient(135deg, #d9775726 0%, #d977570a 100%);
+                    }
+                    for sc[i] in root.shortcuts: tile := Rectangle {
+                        property <bool> dragged: sc-grid.drag-from == i;
+                        x: sc-grid.ox + sc.col * (sc-grid.tile-w + sc-grid.gap) + (self.dragged ? sc-grid.drag-dx : 0px);
+                        y: sc-grid.oy + sc.row * (sc-grid.tile-h + sc-grid.gap) + (self.dragged ? sc-grid.drag-dy : 0px);
+                        z: self.dragged ? 10 : 0;
+                        opacity: self.dragged && sc-grid.drag-active ? 0.85 : 1.0;
+                        width: sc-grid.tile-w;
+                        height: sc-grid.tile-h;
+                        // Glass card: translucent gradient fill, a rim that catches light at the
+                        // top-left, a sheen over the top half and a soft shadow underneath.
+                        // The pointer is over the tile or one of its buttons (buttons sit on top of the tile's
+                        // touch area, so it alone loses the hover when a button is under the pointer).
+                        property <bool> show-tools: (tile-touch.has-hover || edit-btn.hovered || del-btn.hovered || quit-btn.hovered) && !sc-grid.drag-active;
+                        property <bool> hot: tile-touch.has-hover || edit-btn.hovered || del-btn.hovered || quit-btn.hovered || self.dragged;
+                        border-radius: 18px;
+                        border-width: 1px;
+                        // Even rim all the way round (a gradient rim faded the bottom edge out); brighter on hover.
+                        border-color: self.hot ? #ffffff38 : #ffffff21;
+                        // A step lighter than the page, and only slightly see-through (~90%): fully
+                        // see-through let the drop shadow darken the tiles; this keeps a hint of glass.
+                        background: self.hot
+                            ? @linear-gradient(160deg, #42423ff2 0%, #363634e8 55%, #30302ee0 100%)
+                            : @linear-gradient(160deg, #3c3c39ed 0%, #31312fe3 55%, #2c2c2adb 100%);
+                        drop-shadow-blur: self.dragged ? 36px : 22px;
+                        drop-shadow-offset-y: self.dragged ? 14px : 8px;
+                        drop-shadow-color: #00000066;
+                        // Sheen.
+                        Rectangle {
+                            x: 1px; y: 1px;
+                            width: parent.width - 2px;
+                            height: parent.height * 0.48;
+                            border-top-left-radius: 17px;
+                            border-top-right-radius: 17px;
+                            background: @linear-gradient(180deg, #ffffff17 0%, #ffffff05 60%, #ffffff00 100%);
+                        }
+                        tile-touch := TouchArea {
+                            mouse-cursor: sc-grid.drag-active && tile.dragged ? MouseCursor.move : MouseCursor.pointer;
+                            // Press starts tracking; a release without real movement is a click.
+                            pointer-event(e) => {
+                                if e.button != PointerEventButton.left { return; }
+                                if e.kind == PointerEventKind.down {
+                                    sc-grid.drag-from = i;
+                                    sc-grid.drag-col0 = sc.col;
+                                    sc-grid.drag-row0 = sc.row;
+                                    sc-grid.drag-active = false;
+                                    sc-grid.drag-dx = 0px;
+                                    sc-grid.drag-dy = 0px;
+                                } else if e.kind == PointerEventKind.up && sc-grid.drag-from == i {
+                                    if sc-grid.drag-active {
+                                        // Empty cell: it moves there. Taken cell: the two swap.
+                                        if sc-grid.drag-moved { root.move-shortcut(sc.id, sc-grid.drag-col, sc-grid.drag-row); }
+                                    } else {
+                                        root.open-shortcut(sc.target, sc.args);
+                                    }
+                                    sc-grid.drag-from = -1;
+                                    sc-grid.drag-active = false;
+                                    sc-grid.drag-dx = 0px;
+                                    sc-grid.drag-dy = 0px;
+                                } else if e.kind == PointerEventKind.cancel {
+                                    sc-grid.drag-from = -1;
+                                    sc-grid.drag-active = false;
+                                    sc-grid.drag-dx = 0px;
+                                    sc-grid.drag-dy = 0px;
+                                }
+                            }
+                            // mouse-x is measured from the tile, which moves with the pointer, so add
+                            // the change since the press to the running offset.
+                            moved => {
+                                if self.pressed && sc-grid.drag-from == i {
+                                    sc-grid.drag-dx += self.mouse-x - self.pressed-x;
+                                    sc-grid.drag-dy += self.mouse-y - self.pressed-y;
+                                    if abs(sc-grid.drag-dx) > 6px || abs(sc-grid.drag-dy) > 6px { sc-grid.drag-active = true; }
+                                }
+                            }
+                        }
+                        // One box with the icon in the centre, then the name and a small subtitle.
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+                            alignment: center;
+                            Rectangle {
+                                height: 46px;
+                                // Icon on its own, no box behind it.
+                                Rectangle {
+                                    width: 46px;
+                                    height: 46px;
+                                    // The app's own icon when we have it...
+                                    if sc.has-icon: Image {
+                                        x: 5px; y: 5px;
+                                        width: parent.width - 10px;
+                                        height: parent.height - 10px;
+                                        source: sc.icon;
+                                        image-fit: contain;
+                                    }
+                                    // ...otherwise a default: amber folder, or a generic app / file / link glyph.
+                                    // Commands: a little terminal window with a ">_" prompt.
+                                    if !sc.has-icon && sc.kind == "command": Rectangle {
+                                        x: 4px; y: 6px;
+                                        width: parent.width - 8px;
+                                        height: parent.height - 12px;
+                                        border-radius: 6px;
+                                        border-width: 1px;
+                                        border-color: #ffffff38;
+                                        background: #1a1918;
+                                        // Title bar with three dots.
+                                        Rectangle {
+                                            x: 1px; y: 1px;
+                                            width: parent.width - 2px;
+                                            height: 7px;
+                                            border-top-left-radius: 5px;
+                                            border-top-right-radius: 5px;
+                                            background: #ffffff1f;
+                                            HorizontalLayout {
+                                                padding-left: 4px;
+                                                spacing: 2px;
+                                                alignment: start;
+                                                for c in [#fb7185, #fbbf24, #34d399]: VerticalLayout {
+                                                    alignment: center;
+                                                    Rectangle { width: 3px; height: 3px; border-radius: 1.5px; background: c; }
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            x: 5px; y: 10px;
+                                            text: ">_";
+                                            font-family: "Consolas";
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            color: Theme.ok-soft;
+                                        }
+                                    }
+                                    if !sc.has-icon && sc.kind != "command": Icon {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: sc.kind == "folder" ? "\u{E8B7}" : sc.kind == "app" ? "\u{E71D}" : sc.kind == "game" ? "\u{E7FC}" : sc.kind == "link" ? "\u{E774}" : "\u{E8A5}";
+                                        font-size: 32px;
+                                        color: sc.kind == "folder" ? Theme.warn-strong : Theme.sky-soft;
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 1px;
+                                Text {
+                                    text: sc.name;
+                                    font-size: 13px; font-weight: 600; color: Theme.text;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                }
+                                // Open right now: a green dot and "Running" / "Open" instead of the kind.
+                                HorizontalLayout {
+                                    alignment: center;
+                                    spacing: 5px;
+                                    if sc.running: VerticalLayout {
+                                        alignment: center;
+                                        Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.ok; }
+                                    }
+                                    Text {
+                                        text: sc.running ? (sc.kind == "folder" ? "Open" : "Running")
+                                            : sc.kind == "folder" ? "Folder" : sc.kind == "app" ? "App" : sc.kind == "game" ? "Game" : sc.kind == "command" ? "Command" : sc.kind == "link" ? "Website" : "File";
+                                        font-size: 11px; color: sc.running ? Theme.ok-soft : Theme.faint;
+                                    }
+                                }
+                            }
+                        }
+                        // Edit / remove: small buttons in the top-right corner while the pointer is over the
+                        // tile or either button. They're always there (just see-through when hidden): with
+                        // `if`, moving onto a button took the hover off the tile, which removed the button,
+                        // which put the hover back... a flicker you could never click through.
+                        Rectangle {
+                            y: 4px;
+                            height: 26px;
+                            opacity: tile.show-tools ? 1 : 0;
+                            HorizontalLayout {
+                            alignment: end;
+                            padding-right: 4px;
+                            spacing: 2px;
+                            edit-btn := IconButton {
+                                width: 26px; height: 26px;
+                                icon: "\u{E70F}"; // Edit
+                                clicked => {
+                                    root.shortcut-edit-id = sc.id;
+                                    root.shortcut-edit-name = sc.name;
+                                    root.shortcut-edit-target = sc.target;
+                                    root.shortcut-edit-args = sc.args;
+                                    root.shortcut-editor-visible = true;
+                                }
+                            }
+                            del-btn := IconButton {
+                                width: 26px; height: 26px;
+                                icon: "\u{E74D}"; // Delete
+                                hover-color: Theme.danger-soft;
+                                hover-bg: #f43f5e26;
+                                clicked => {
+                                    root.shortcut-delete-name = sc.name;
+                                    root.shortcut-delete-id = sc.id;
+                                }
+                            }
+                            }
+                        }
+                        // Quit: top-left, only on a running tile. A folder's windows just close; an app
+                        // asks first (close its windows, or force-quit it).
+                        quit-btn := IconButton {
+                            x: 4px; y: 4px;
+                            width: 26px; height: 26px;
+                            visible: sc.running;
+                            opacity: tile.show-tools ? 1 : 0;
+                            icon: sc.kind == "folder" ? "\u{E711}" : "\u{E7E8}"; // Cancel (X) / Power
+                            hover-color: Theme.danger-soft;
+                            hover-bg: #f43f5e26;
+                            clicked => {
+                                if sc.kind == "folder" {
+                                    root.quit-shortcut(sc.id, false);
+                                } else {
+                                    root.shortcut-quit-name = sc.name;
+                                    root.shortcut-quit-id = sc.id;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -2245,7 +2571,7 @@ export component AppWindow inherits Window {
             Rectangle {
                 vertical-stretch: 0;
                 height: 56px;
-                background: #0A0F1Ab3;
+                background: #1f1e1db3;
                 visible: root.hist-matches > 0;
                 Rectangle { y: 0px; height: 1px; background: Theme.line-soft; }
                 HorizontalLayout {
@@ -2327,6 +2653,31 @@ export component AppWindow inherits Window {
                         padding: 16px;
                         spacing: 6px;
                         Text { text: "Settings"; font-size: 13.5px; font-weight: 600; color: Theme.text; }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            padding-top: 4px;
+                            padding-bottom: 6px;
+                            VerticalLayout {
+                                spacing: 2px;
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text { text: "Start with Windows"; font-size: 13px; font-weight: 600; color: Theme.text2; }
+                                Text {
+                                    text: root.autostart-dev
+                                        ? "This is a development build. Turn this on in the installed app, so that's the one Windows opens."
+                                        : "Open AI Desktop Manager when you sign in to this PC. You can also turn it off in Task Manager › Startup apps.";
+                                    color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Toggle {
+                                    checked: root.autostart;
+                                    enabled: !root.autostart-dev;
+                                    toggled(on) => { root.set-autostart(on); }
+                                }
+                            }
+                        }
                         Text {
                             text: "Backend and model are set in the .env file: CHAT_BACKEND=api switches to the Claude API, and CLAUDE_MODEL picks a model. Restart the app after changing it.";
                             color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
@@ -2339,38 +2690,49 @@ export component AppWindow inherits Window {
         }
     }
 
-    // ---- Floating "New chat" button (every page but Chat, which has Reset chat) ----
+    // ---- Floating button (every page but Chat, which has Reset chat) ----
+    // "New chat" everywhere, except on Shortcuts, where it's "Add shortcut" (that page has no header).
     if root.page != "chat": fab := Rectangle {
+        property <bool> add-mode: root.page == "shortcuts";
         width: fab-row.preferred-width;
         height: 42px;
         x: root.width - self.width - 24px;
         // History has its page buttons along the bottom edge: sit above them.
         y: root.height - self.height - (root.page == "history" ? 68px : 24px);
         border-radius: 21px;
-        background: fab-touch.pressed ? #0284c7 : fab-touch.has-hover ? Theme.sky : Theme.sky-strong;
+        background: fab-touch.pressed ? #b5573a : fab-touch.has-hover ? Theme.sky : Theme.sky-strong;
         drop-shadow-blur: 18px;
         drop-shadow-offset-y: 6px;
-        drop-shadow-color: #0ea5e955;
+        drop-shadow-color: #c9644255;
         animate background { duration: 120ms; }
         fab-touch := TouchArea {
             mouse-cursor: pointer;
-            enabled: !root.busy;
+            enabled: fab.add-mode || !root.busy;
             clicked => {
-                root.clear-chat();
-                root.page = "chat";
+                if fab.add-mode {
+                    root.shortcut-edit-id = "";
+                    root.shortcut-edit-name = "";
+                    root.shortcut-edit-target = "";
+                    root.shortcut-edit-args = "";
+                    root.shortcut-editor-visible = true;
+                } else {
+                    root.clear-chat();
+                    root.page = "chat";
+                }
             }
         }
         fab-row := HorizontalLayout {
             padding-left: 16px;
             padding-right: 20px;
             spacing: 9px;
-            // Chat bubble with a plus inside.
-            Rectangle {
+            // Plain plus for "Add shortcut"; chat bubble with a plus inside for "New chat".
+            if fab.add-mode: Icon { width: 17px; text: "\u{E710}"; font-size: 14px; color: #ffffff; }
+            if !fab.add-mode: Rectangle {
                 width: 17px;
-                Icon { text: "\u{E8BD}"; font-size: 16px; color: #04111d; }
-                Icon { y: (parent.height - self.height) / 2 - 1.5px; height: 10px; text: "\u{E710}"; font-size: 7.5px; color: #04111d; }
+                Icon { text: "\u{E8BD}"; font-size: 16px; color: #ffffff; }
+                Icon { y: (parent.height - self.height) / 2 - 1.5px; height: 10px; text: "\u{E710}"; font-size: 7.5px; color: #ffffff; }
             }
-            Text { text: "New chat"; font-size: 13.5px; font-weight: 600; color: #04111d; vertical-alignment: center; }
+            Text { text: fab.add-mode ? "Add shortcut" : "New chat"; font-size: 13.5px; font-weight: 600; color: #ffffff; vertical-alignment: center; }
         }
     }
 
@@ -2381,7 +2743,7 @@ export component AppWindow inherits Window {
         Rectangle {
             width: 560px;
             height: confirm-box.preferred-height;
-            background: #111827;
+            background: #30302e;
             border-radius: 16px;
             border-width: 1px;
             border-color: #fbbf2440;
@@ -2439,7 +2801,7 @@ export component AppWindow inherits Window {
         Rectangle {
             width: 520px;
             height: prompt-box.preferred-height;
-            background: #111827;
+            background: #30302e;
             border-radius: 16px;
             border-width: 1px;
             border-color: #ffffff1a;
@@ -2497,7 +2859,7 @@ export component AppWindow inherits Window {
         Rectangle {
             width: 520px;
             height: 360px;
-            background: #111827;
+            background: #30302e;
             border-radius: 16px;
             border-width: 1px;
             border-color: #ffffff1a;
@@ -2543,6 +2905,167 @@ export component AppWindow inherits Window {
         }
     }
 
+    // ---- Shortcut editor (add / edit) ------------------------------------
+    if root.shortcut-editor-visible: Rectangle {
+        background: #000000a6;
+        TouchArea { }
+        Rectangle {
+            width: 520px;
+            height: sc-box.preferred-height;
+            background: #30302e;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: #ffffff1a;
+            drop-shadow-blur: 40px;
+            drop-shadow-color: #00000099;
+            sc-box := VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text {
+                    text: root.shortcut-edit-id == "" ? "Add a shortcut" : "Edit shortcut";
+                    font-size: 16px; font-weight: 600; color: Theme.text;
+                }
+                Text { text: "Name"; font-size: 12px; font-weight: 500; color: Theme.muted; }
+                Field {
+                    height: 36px;
+                    font-size: 13px;
+                    text <=> root.shortcut-edit-name;
+                    placeholder: "e.g. Work projects";
+                }
+                Text { text: "What to open (folder, app, file or website)"; font-size: 12px; font-weight: 500; color: Theme.muted; }
+                Field {
+                    height: 36px;
+                    font-size: 13px;
+                    text <=> root.shortcut-edit-target;
+                    placeholder: "e.g. D:\\Projects  or  C:\\Program Files\\App\\app.exe  or  https://…";
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Btn { text: "Choose folder…"; icon: "\u{E8B7}"; clicked => { root.pick-shortcut-folder(); } }
+                    Btn { text: "Choose app or file…"; icon: "\u{E8E5}"; clicked => { root.pick-shortcut-file(); } }
+                }
+                Text { text: "Arguments (optional, programs only)"; font-size: 12px; font-weight: 500; color: Theme.muted; }
+                Field {
+                    height: 36px;
+                    font-size: 13px;
+                    text <=> root.shortcut-edit-args;
+                    placeholder: "e.g. with wsl.exe:  -d Ubuntu-22.04 --cd ~/frappe-bench";
+                }
+                if root.shortcut-edit-args != "": Text {
+                    text: "Runs in its own terminal window: " + root.shortcut-edit-target + " " + root.shortcut-edit-args;
+                    font-size: 11.5px; color: Theme.warn; wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    padding-top: 4px;
+                    Btn { text: "Cancel"; clicked => { root.shortcut-editor-visible = false; } }
+                    Btn {
+                        text: "Save shortcut";
+                        kind: "primary";
+                        enabled: root.shortcut-edit-name != "" && root.shortcut-edit-target != "";
+                        clicked => {
+                            root.save-shortcut(root.shortcut-edit-id, root.shortcut-edit-name, root.shortcut-edit-target, root.shortcut-edit-args);
+                            root.shortcut-editor-visible = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Delete shortcut confirmation ------------------------------------
+    if root.shortcut-delete-id != "": Rectangle {
+        background: #000000a6;
+        TouchArea { }
+        Rectangle {
+            width: 420px;
+            height: scdel-box.preferred-height;
+            background: #30302e;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: #fb718540;
+            drop-shadow-blur: 40px;
+            drop-shadow-color: #00000099;
+            scdel-box := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text { text: "Remove this shortcut?"; font-size: 16px; font-weight: 600; color: Theme.danger-soft; }
+                Text {
+                    text: "\"" + root.shortcut-delete-name + "\" will be removed from this list. The folder or app itself isn't touched.";
+                    wrap: word-wrap; font-size: 13px; color: Theme.text2;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    padding-top: 4px;
+                    Btn { text: "Cancel"; clicked => { root.shortcut-delete-id = ""; } }
+                    Btn {
+                        text: "Remove";
+                        icon: "\u{E74D}";
+                        kind: "danger";
+                        clicked => {
+                            root.delete-shortcut(root.shortcut-delete-id);
+                            root.shortcut-delete-id = "";
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Quit app confirmation --------------------------------------------
+    if root.shortcut-quit-id != "": Rectangle {
+        background: #000000a6;
+        TouchArea { }
+        Rectangle {
+            width: 440px;
+            height: scquit-box.preferred-height;
+            background: #30302e;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: #ffffff1f;
+            drop-shadow-blur: 40px;
+            drop-shadow-color: #00000099;
+            scquit-box := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text { text: "Quit " + root.shortcut-quit-name + "?"; font-size: 16px; font-weight: 600; color: Theme.text; overflow: elide; }
+                Text {
+                    text: "Close asks it to close its windows, like clicking their X, so it can offer to save your work. Some apps keep running in the system tray after that.";
+                    wrap: word-wrap; font-size: 13px; color: Theme.text2;
+                }
+                Text {
+                    text: "Force quit ends it right away. Anything unsaved in it is lost.";
+                    wrap: word-wrap; font-size: 13px; color: Theme.danger-soft;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    padding-top: 4px;
+                    Btn { text: "Cancel"; clicked => { root.shortcut-quit-id = ""; } }
+                    Btn {
+                        text: "Force quit";
+                        kind: "danger";
+                        clicked => {
+                            root.quit-shortcut(root.shortcut-quit-id, true);
+                            root.shortcut-quit-id = "";
+                        }
+                    }
+                    Btn {
+                        text: "Close";
+                        icon: "\u{E711}";
+                        kind: "primary";
+                        clicked => {
+                            root.quit-shortcut(root.shortcut-quit-id, false);
+                            root.shortcut-quit-id = "";
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // ---- Delete rule confirmation ----------------------------------------
     if root.rule-delete-id != "": Rectangle {
         background: #000000a6;
@@ -2550,7 +3073,7 @@ export component AppWindow inherits Window {
         Rectangle {
             width: 420px;
             height: del-box.preferred-height;
-            background: #111827;
+            background: #30302e;
             border-radius: 16px;
             border-width: 1px;
             border-color: #fb718540;

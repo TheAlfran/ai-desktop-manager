@@ -13,7 +13,8 @@ use std::path::{Component, Path, PathBuf, Prefix};
 
 /// Shown on the Tools and About pages.
 pub const RULES: &[&str] = &[
-    "Every change asks for your approval first: creating folders, moving, opening and deleting.",
+    "Every change asks for your approval first: creating folders, moving, opening, deleting, and adding or removing shortcuts.",
+    "A shortcut that runs a command shows you the exact command line before you approve it, and Claude only adds commands you asked for.",
     "Scanning never deletes. Only when you ask to delete does a Delete button appear in the chat, and clicking it still asks yes or no.",
     "Delete only sends to the Recycle Bin, so you can restore it. Nothing is ever deleted permanently.",
     "Deleting is refused on drives without a Recycle Bin (USB, network), for items too big for it, and when the Recycle Bin is turned off.",

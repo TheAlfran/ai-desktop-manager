@@ -106,6 +106,22 @@ pub fn definitions() -> Value {
         tool("photo_dates",
              "List the photos and videos directly inside a folder with the date each was taken (from the photo's EXIF data, or the file's modified date if it has none).",
              json!({ "path": path }), &["path"]),
+        tool("list_shortcuts",
+             "List the one-click shortcuts on the app's Shortcuts page: each one's name, what it opens and its kind (folder, app, file or website).",
+             json!({}), &[]),
+        tool("find_app",
+             "Find an installed app by name, for use with add_shortcut: its Start Menu shortcut (.lnk or Steam .url), and for Microsoft Store apps (Spotify, WhatsApp, Netflix…) a shell:AppsFolder target. Returns the matches with the exact target to use.",
+             json!({ "name": { "type": "string", "description": "Part of the app's name, e.g. Spotify or Visual Studio Code (at least 2 letters)." } }), &["name"]),
+        tool("add_shortcut",
+             "Add a one-click shortcut to the app's Shortcuts page, or update the one with the same name. The target is an absolute path to a folder, file or app, or an http(s) web address. For an app, use the target find_app returns (a Start Menu .lnk, or shell:AppsFolder\\… for a Store app), not an .exe: .exe paths change when apps update, and a Store app's WindowsApps .exe has no icon. To run a command (e.g. open WSL in a project folder), set target to the program (an .exe by full path or a name on PATH like wsl.exe) and put the command line in arguments; it runs in its own terminal window from the home folder. Only add a command the user asked for in their own words. Asks the user for approval.",
+             json!({
+                 "name": { "type": "string", "description": "The tile's label, e.g. Chrome or Work projects (at most 60 characters)." },
+                 "target": { "type": "string", "description": "Absolute path or http(s) URL. ~ expands to the home folder. With arguments: the program, e.g. wsl.exe." },
+                 "arguments": { "type": "string", "description": "Command-line arguments for a program, e.g. -d Ubuntu-22.04 --cd ~/frappe-bench. Empty string for anything that isn't a command." }
+             }), &["name", "target", "arguments"]),
+        tool("remove_shortcut",
+             "Remove a shortcut from the app's Shortcuts page by its name. Only the tile is removed; the folder, file or app it opens is not touched. Asks the user for approval.",
+             json!({ "name": { "type": "string", "description": "The shortcut's name as list_shortcuts shows it." } }), &["name"]),
     ])
 }
 
@@ -124,6 +140,8 @@ const READ_ONLY: &[&str] = &[
     "list_startup_items",
     "find_app_leftovers",
     "photo_dates",
+    "list_shortcuts",
+    "find_app",
 ];
 
 pub fn needs_approval(name: &str) -> bool {
@@ -166,6 +184,10 @@ fn activity(name: &str) -> &'static str {
         "move_path" => "Moving files",
         "open_path" => "Opening a file",
         "move_to_recycle_bin" => "Getting ready to delete",
+        "list_shortcuts" => "Checking your shortcuts",
+        "find_app" => "Looking for an app",
+        "add_shortcut" => "Adding a shortcut",
+        "remove_shortcut" => "Removing a shortcut",
         _ => "Working",
     }
 }
@@ -206,7 +228,12 @@ pub async fn execute(name: &str, input: &Value, ctx: &ToolCtx) -> Result<String>
                 }
             }
         }
-        return change.apply().await;
+        let shortcut_change = matches!(change, Change::AddShortcut { .. } | Change::RemoveShortcut { .. });
+        let result = change.apply().await;
+        if shortcut_change && result.is_ok() {
+            ctx.ui.refresh_shortcuts(); // the new tile shows up without reopening the page
+        }
+        return result;
     }
     match name {
         "get_known_folders" => known_folders(),
@@ -243,8 +270,114 @@ pub async fn execute(name: &str, input: &Value, ctx: &ToolCtx) -> Result<String>
             let path = arg_path(input, "path")?;
             blocking(move || photo_dates(&path)).await
         }
+        "list_shortcuts" => Ok(list_shortcuts()),
+        "find_app" => {
+            let name = input["name"].as_str().unwrap_or_default().trim().to_lowercase();
+            if name.chars().count() < 2 {
+                bail!("give at least 2 letters of the app's name");
+            }
+            blocking(move || Ok(find_app(&name))).await
+        }
         other => bail!("unknown tool: {other}"),
     }
+}
+
+// ---- Shortcuts page ---------------------------------------------------------
+
+fn list_shortcuts() -> String {
+    let items = crate::shortcuts::list();
+    if items.is_empty() {
+        return "The Shortcuts page is empty.".into();
+    }
+    let mut out = format!("{} shortcut(s) on the Shortcuts page:\n", items.len());
+    for s in items {
+        let opens = if s.args.is_empty() { s.target.clone() } else { format!("{} {}", s.target, s.args) };
+        out.push_str(&format!("- {} → {opens} ({})\n", s.name, crate::shortcuts::kind_of(&s.target, &s.args)));
+    }
+    out
+}
+
+/// Start Menu shortcuts whose file name contains `name` (lower-case).
+fn find_app(name: &str) -> String {
+    let roots: Vec<PathBuf> = [
+        dirs::data_dir().map(|d| d.join(r"Microsoft\Windows\Start Menu\Programs")),
+        std::env::var_os("ProgramData").map(|d| PathBuf::from(d).join(r"Microsoft\Windows\Start Menu\Programs")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut found = Vec::new();
+    fn walk_menu(dir: &Path, name: &str, depth: usize, found: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if depth < 3 {
+                    walk_menu(&p, name, depth + 1, found);
+                }
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
+                && p.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase().contains(name))
+            {
+                found.push(p);
+            }
+        }
+    }
+    for root in &roots {
+        walk_menu(root, name, 0, &mut found);
+    }
+    // Uninstallers and help links are rarely what anyone wants a tile for.
+    found.retain(|p| {
+        let stem = p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        !["uninstall", "readme", "help", "documentation", "release notes"].iter().any(|w| stem.contains(w))
+    });
+    found.truncate(20);
+    let store = store_apps(name);
+    if found.is_empty() && store.is_empty() {
+        return format!(
+            "No Start Menu shortcut or Store app matches \"{name}\". Try a shorter or different name, or use search_files in Program Files for the app's .exe."
+        );
+    }
+    let mut out = String::new();
+    if !found.is_empty() {
+        out.push_str(&format!("Start Menu shortcuts matching \"{name}\":\n"));
+        for p in found {
+            out.push_str(&format!("- {}\n", p.display()));
+        }
+    }
+    if !store.is_empty() {
+        out.push_str(&format!(
+            "Microsoft Store apps matching \"{name}\" (use the target exactly as shown):\n"
+        ));
+        for (app_name, target) in store {
+            out.push_str(&format!("- {app_name}: {target}\n"));
+        }
+    }
+    out
+}
+
+/// Microsoft Store apps whose Start Menu name contains `name` (lower-case), as
+/// (name, `shell:AppsFolder\<AppID>` target). Store apps (Spotify, WhatsApp, Netflix…) have no
+/// .lnk file, so Windows' own list of Start apps is the only place to find them.
+fn store_apps(name: &str) -> Vec<(String, String)> {
+    const SCRIPT: &str = "Get-StartApps | Where-Object { $_.AppID -like '*!*' -and $_.Name.ToLower().Contains($env:FIND_APP) } | \
+                          Select-Object -First 10 | ForEach-Object { \"$($_.Name)`t$($_.AppID)\" }";
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]).env("FIND_APP", name);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let Ok(out) = cmd.output() else { return Vec::new() };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (app_name, id) = line.trim().split_once('\t')?;
+            let target = format!("shell:AppsFolder\\{}", id.trim());
+            crate::shortcuts::store_app_id(&target)?;
+            Some((app_name.trim().to_string(), target))
+        })
+        .collect()
 }
 
 // ---- Changes (always approved first) ----------------------------------------
@@ -257,6 +390,53 @@ enum Change {
     Move { from: PathBuf, to: PathBuf },
     Open(PathBuf),
     Recycle { paths: Vec<PathBuf>, total: u64 },
+    /// `id` is the existing shortcut with the same name ("" = a new one).
+    AddShortcut { id: String, name: String, target: String, args: String },
+    RemoveShortcut { id: String, name: String, target: String },
+}
+
+/// What `add_shortcut` may point at: an http(s) address, or an absolute local path that exists.
+fn shortcut_target(raw: &str) -> Result<String> {
+    let raw = raw.trim().trim_matches('"');
+    // A Store app from find_app. Only well-formed IDs (family!app, plain characters) get through.
+    if raw.to_ascii_lowercase().starts_with("shell:") {
+        return crate::shortcuts::store_app_id(raw)
+            .map(|_| raw.to_string())
+            .ok_or_else(|| anyhow!("only Store app targets from find_app (shell:AppsFolder\\family!app) can start with shell:"));
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        if raw.chars().any(char::is_whitespace) {
+            bail!("a web address can't contain spaces");
+        }
+        return Ok(raw.to_string());
+    }
+    let path = to_path(raw)?;
+    let s = path.to_string_lossy();
+    if s.starts_with(r"\\") || s.starts_with("//") {
+        bail!("network and device paths can't be shortcuts");
+    }
+    if !path.exists() {
+        bail!("{} doesn't exist", path.display());
+    }
+    // Tidy "C:\Users\me\" to "C:\Users\me" (but keep a bare drive root like "C:\").
+    let shown = path.display().to_string();
+    let trimmed = shown.trim_end_matches(['\\', '/']);
+    Ok(if trimmed.ends_with(':') { shown } else { trimmed.to_string() })
+}
+
+/// Target and arguments for a command shortcut: the program must be an .exe or .com, by full path
+/// or a name on PATH (like wsl.exe), and the arguments a single line.
+fn command_target(raw: &str, args: &str) -> Result<String> {
+    let raw = raw.trim().trim_matches('"');
+    let target = if raw.contains(['\\', '/']) || raw.starts_with('~') { shortcut_target(raw)? } else { raw.to_string() };
+    crate::shortcuts::check_args(&target, args)?;
+    Ok(target)
+}
+
+/// The saved shortcut with this name (case-insensitive), if any.
+fn shortcut_named(name: &str) -> Option<crate::shortcuts::Shortcut> {
+    crate::shortcuts::list().into_iter().find(|s| s.name.trim().eq_ignore_ascii_case(name.trim()))
 }
 
 /// Validates a change against the safety rules without doing anything.
@@ -330,6 +510,27 @@ async fn plan_change(name: &str, input: &Value) -> Result<Change> {
             })
             .await
         }
+        "add_shortcut" => {
+            let name = input["name"].as_str().unwrap_or_default().trim().to_string();
+            if name.is_empty() {
+                bail!("a shortcut needs a name");
+            }
+            if name.chars().count() > 60 {
+                bail!("keep the name under 60 characters");
+            }
+            let raw = input["target"].as_str().ok_or_else(|| anyhow!("missing 'target'"))?;
+            let args = input["arguments"].as_str().unwrap_or_default().trim().to_string();
+            let target = if args.is_empty() { shortcut_target(raw)? } else { command_target(raw, &args)? };
+            let id = shortcut_named(&name).map(|s| s.id).unwrap_or_default();
+            Ok(Change::AddShortcut { id, name, target, args })
+        }
+        "remove_shortcut" => {
+            let name = input["name"].as_str().unwrap_or_default();
+            let s = shortcut_named(name)
+                .ok_or_else(|| anyhow!("there's no shortcut called \"{}\"; call list_shortcuts to see them", name.trim()))?;
+            let target = if s.args.is_empty() { s.target } else { format!("{} {}", s.target, s.args) };
+            Ok(Change::RemoveShortcut { id: s.id, name: s.name, target })
+        }
         other => bail!("unknown tool: {other}"),
     }
 }
@@ -385,6 +586,25 @@ impl Change {
                 }
                 text
             }
+            Change::AddShortcut { id, name, target, args } => {
+                let verb = if id.is_empty() { "Add a shortcut" } else { "Update the shortcut" };
+                if !args.is_empty() {
+                    // Commands are the riskiest kind: show the exact command line, nothing hidden.
+                    return format!(
+                        "{verb} on the Shortcuts page:\n\"{name}\" runs this command in a terminal window:\n\n{target} {args}\n\nIt runs every time you click the tile. Only approve it if you recognise this command."
+                    );
+                }
+                let mut text = format!("{verb} on the Shortcuts page:\n\"{name}\" opens {target}");
+                // Make it plain that clicking this tile will start a program, whatever its name says.
+                if matches!(crate::shortcuts::kind(target), "app" | "game") {
+                    text.push_str("\n\nThis is a program: clicking the tile will run it.");
+                }
+                text
+            }
+            Change::RemoveShortcut { name, target, .. } => format!(
+                // (for a command shortcut, `target` already holds the whole command line)
+                "Remove the shortcut \"{name}\" from the Shortcuts page?\nIt opens {target}. Only the tile is removed; nothing on your PC is changed."
+            ),
         }
     }
 
@@ -413,6 +633,17 @@ impl Change {
                 Ok(format!("Opened {}", path.display()))
             }
             Change::Recycle { paths, total } => blocking(move || recycle(paths, total)).await,
+            Change::AddShortcut { id, name, target, args } => {
+                // Checked again: it could have gone while the dialog was open.
+                let target = if args.is_empty() { shortcut_target(&target)? } else { command_target(&target, &args)? };
+                crate::shortcuts::upsert(&id, &name, &target, &args)?;
+                let opens = if args.is_empty() { target } else { format!("{target} {args}") };
+                Ok(format!("{} the shortcut \"{name}\" → {opens}", if id.is_empty() { "Added" } else { "Updated" }))
+            }
+            Change::RemoveShortcut { id, name, .. } => {
+                crate::shortcuts::delete(&id)?;
+                Ok(format!("Removed the shortcut \"{name}\""))
+            }
         }
     }
 }
@@ -1184,6 +1415,63 @@ pub fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_targets() {
+        assert_eq!(shortcut_target("https://github.com").unwrap(), "https://github.com");
+        assert!(shortcut_target("https://bad url.com").is_err());
+        assert!(shortcut_target("relative\\folder").is_err());
+        assert!(shortcut_target(r"C:\definitely\not\here\x.exe").is_err());
+        assert!(shortcut_target(r"\\server\share").is_err());
+        assert!(shortcut_target(r"C:\Windows\..\Users").is_err());
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(shortcut_target("~").unwrap(), home.display().to_string());
+    }
+
+    #[test]
+    fn command_shortcuts() {
+        // A program on PATH with arguments is fine (notepad.exe is on every Windows PATH).
+        assert_eq!(command_target("notepad.exe", "C:\\x.txt").unwrap(), "notepad.exe");
+        assert!(command_target("notepad", "C:\\x.txt").is_ok(), "PATHEXT lookup");
+        // Store app aliases (WindowsApps\wt.exe) are links is_file() can't follow; still programs.
+        if let Some(local) = dirs::data_local_dir() {
+            if std::fs::symlink_metadata(local.join(r"Microsoft\WindowsApps\wt.exe")).is_ok() {
+                assert!(command_target("wt.exe", "-p \"Ubuntu\"").is_ok(), "app execution alias");
+            }
+        }
+        // Arguments need a real .exe: not a folder, a missing program, or a shortcut file.
+        assert!(command_target("definitely-not-a-program.exe", "-x").is_err());
+        assert!(command_target("~", "-x").is_err());
+        // One line only.
+        assert!(command_target("notepad.exe", "a\nb").is_err());
+    }
+
+    #[test]
+    fn store_app_targets() {
+        let ok = r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";
+        assert_eq!(shortcut_target(ok).unwrap(), ok);
+        assert_eq!(crate::shortcuts::kind(ok), "app");
+        // Other shell: folders, odd characters and missing parts are refused.
+        assert!(shortcut_target(r"shell:startup").is_err());
+        assert!(shortcut_target(r"shell:AppsFolder\NoBang").is_err());
+        assert!(shortcut_target(r"shell:AppsFolder\a!b & calc").is_err());
+        assert!(shortcut_target(r"shell:AppsFolder\..\..\x!y").is_err());
+    }
+
+    #[test]
+    fn shortcut_tools_need_approval() {
+        assert!(needs_approval("add_shortcut"));
+        assert!(needs_approval("remove_shortcut"));
+        assert!(!needs_approval("list_shortcuts"));
+        assert!(!needs_approval("find_app"));
+    }
+
+    #[test]
+    fn find_app_finds_start_menu_shortcuts() {
+        // Every Windows install has File Explorer or similar in the Start Menu; just make sure
+        // the search runs and a nonsense name finds nothing.
+        assert!(find_app("zzqqxxnotanapp").starts_with("No Start Menu shortcut"));
+    }
 
     #[test]
     fn wildcard() {
