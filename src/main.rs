@@ -3,9 +3,7 @@
 
 mod agent;
 mod autostart;
-mod auth;
 mod bridge;
-mod claude;
 mod claude_code;
 mod custom_rules;
 mod downloads;
@@ -77,16 +75,11 @@ fn set_static_info(ui: &AppWindow) {
     ui.set_rules(ModelRc::from(Rc::new(VecModel::from(rules))));
 
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
-    // "Is it safe?" asks Claude through the CLI, so it's only offered on the plan backend.
-    ui.set_confirm_can_ask(!agent::use_api_backend());
+    // "Is it safe?" in the approval dialog asks Claude through the CLI.
+    ui.set_confirm_can_ask(true);
     let model = std::env::var("CLAUDE_MODEL").ok().map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
-    if agent::use_api_backend() {
-        ui.set_backend_text("Claude API (billed per use)".into());
-        ui.set_model_text(model.unwrap_or_else(|| claude::DEFAULT_MODEL.to_string()).into());
-    } else {
-        ui.set_backend_text("Claude Code with your Claude plan".into());
-        ui.set_model_text(model.unwrap_or_else(|| "Claude Code default".to_string()).into());
-    }
+    ui.set_backend_text("Claude Code with your Claude plan".into());
+    ui.set_model_text(model.unwrap_or_else(|| "Claude Code default".to_string()).into());
 }
 
 /// Re-reads the user's rules into the Tools page.

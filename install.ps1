@@ -51,5 +51,5 @@ foreach ($link in $links) {
     Write-Host "Shortcut: $link"
 }
 
-Write-Host "Chat uses your Claude plan via Claude Code (winget install Anthropic.ClaudeCode); click 'Sign in with Claude' in the app."
-Write-Host "Set CHAT_BACKEND=api in .env to use the per-use Claude API instead."
+Write-Host "Chat uses Claude Code with your own Claude plan. The app finds it by itself; if it isn't set up yet:"
+Write-Host "  winget install Anthropic.ClaudeCode   then   claude auth login   (then click 'Check again' in the app)"

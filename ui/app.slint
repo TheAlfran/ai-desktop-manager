@@ -731,9 +731,9 @@ export component AppWindow inherits Window {
     in property <bool> confirm-visible;
     in property <string> confirm-text;
     in property <bool> confirm-asked;        // "Is it safe?" was already answered (in the chat) for this change
-    in property <bool> confirm-can-ask;      // offered only on the Claude plan backend
+    in property <bool> confirm-can-ask;      // "Is it safe?" asks Claude through the CLI
     callback ask-safe();
-    in property <string> auth-kind: "none"; // "plan" | "plan-none" (Claude Code CLI) | "key" | "none" (API)
+    in property <string> auth-kind: "none"; // "plan" = Claude Code signed in | "plan-none" = not ready | "none" = not checked yet
     in property <string> auth-text: "Looking for Claude Code…";
     in-out property <string> page: "chat"; // "chat" | "monitor" | "history" | "tools" | "about"
     in-out property <string> tools-tab: "tools"; // "tools" | "rules" | "skills" | "mcp"
@@ -790,7 +790,7 @@ export component AppWindow inherits Window {
     callback action(bool);             // Delete (true) / Cancel (false) on that card
     in property <bool> auth-checked;   // the first look for the Claude CLI has finished
     in-out property <bool> ai-skipped; // the user chose "Continue without the AI assistant"
-    out property <bool> ai-ready: root.auth-kind == "plan" || root.auth-kind == "key";
+    out property <bool> ai-ready: root.auth-kind == "plan";
     callback open-install-guide();
     callback stop(); // the ■ button: stop the reply being worked on
     callback recheck();
@@ -949,7 +949,7 @@ export component AppWindow inherits Window {
                             width: 32px;
                             height: 32px;
                             border-radius: 16px;
-                            property <bool> ok: root.auth-kind == "plan" || root.auth-kind == "key";
+                            property <bool> ok: root.auth-kind == "plan";
                             background: self.ok ? #10b98126 : #f59e0b26;
                             border-width: 1px;
                             border-color: self.ok ? #34d39966 : #fbbf2466;
@@ -2679,7 +2679,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         Text {
-                            text: "Backend and model are set in the .env file: CHAT_BACKEND=api switches to the Claude API, and CLAUDE_MODEL picks a model. Restart the app after changing it.";
+                            text: "Chat uses the Claude Code app signed in with your Claude plan; no API key is needed. To pick a model, set CLAUDE_MODEL (e.g. sonnet or opus) in a .env file next to the app, then restart it.";
                             color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
                         }
                     }

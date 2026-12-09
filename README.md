@@ -26,18 +26,15 @@ A native desktop assistant built with **Rust + Tokio + Slint** that uses Claude 
 - `src/main.rs` – builds the window, starts Tokio on a thread, wires callbacks.
 - `src/ui_bridge.rs` – `Ui` handle: thread-safe UI updates via `Weak::upgrade_in_event_loop`.
 - `src/agent.rs` – conversation state, tool-use loop, approval routing (`oneshot` channels), stats.
-- `src/claude.rs` – Messages API over `reqwest` (retries, prompt caching, refusal fallbacks).
 - `src/tools.rs` – tool schemas (`strict: true`) and their implementations.
 
 ## Prerequisites (Windows)
 
 1. Rust: `winget install Rustlang.Rustup` (then open a new terminal)
 2. MSVC linker: Visual Studio Build Tools with the **Desktop development with C++** workload
-3. The Claude Code CLI, signed in (see below). An API key is only needed for the optional API backend
+3. The Claude Code CLI, signed in (see below). No API key is needed
 
-## Chat backends
-
-### Your Claude plan (default) — personal use only
+## Chat
 
 The chat runs the unmodified Claude Code CLI (`claude -p`) signed in with your
 own Claude Pro/Max plan, so usage counts against your plan's limits instead of
@@ -60,20 +57,14 @@ How it's wired: each message runs `claude -p --output-format stream-json`
 running app over 127.0.0.1 with a random token, so the Approve/Deny dialog
 still guards every change.
 
-Anthropic's terms don't allow routing *other people's* requests through your
-plan. If you share this app, switch those builds to the API backend.
+Each person runs chat on their own Claude account: anyone you give the app to
+installs Claude Code and signs in with their own plan. Anthropic's terms don't
+allow routing *other people's* requests through your plan, so never share your
+own sign-in.
 
-### Claude API — `CHAT_BACKEND=api` in `.env`
-
-Billed per use to an Anthropic API account (console.anthropic.com). Copy
-`.env.example` to `.env` and paste your key after `ANTHROPIC_API_KEY=`. `.env`
-is git-ignored, so it is never committed or pushed.
-
-The app uses the first of: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`.
-Settings are read from real environment variables, then `.env`
-next to the executable (the installed app), then `.env` in the current folder
-(`cargo run`). Optional `CLAUDE_MODEL=` picks another model (default
-`claude-opus-5-5`).
+Optional settings (`CLAUDE_MODEL`, `CLAUDE_PATH`) go in a `.env` file: see
+`.env.example`. They're read from real environment variables, then `.env` next to
+the executable (the installed app), then `.env` in the current folder (`cargo run`).
 
 ## Run / install
 
