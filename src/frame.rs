@@ -82,8 +82,10 @@ mod imp {
     }
 
     pub fn install(h: HWND) {
-        if HWND_VAL.swap(h.0 as isize, Ordering::SeqCst) != 0 {
-            return; // already done
+        // Already done for this window. (A new window, e.g. made again after being hidden in the
+        // tray, gets the same treatment; wrapping the same window twice would loop forever.)
+        if HWND_VAL.swap(h.0 as isize, Ordering::SeqCst) == h.0 as isize {
+            return;
         }
         unsafe {
             let new_proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT = proc;

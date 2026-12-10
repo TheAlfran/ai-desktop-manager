@@ -4,6 +4,7 @@
 mod agent;
 mod autostart;
 mod bridge;
+mod cleaner;
 mod claude_code;
 mod custom_rules;
 mod downloads;
@@ -11,12 +12,15 @@ mod frame;
 mod history;
 mod locate;
 mod monitor;
+mod overlay;
 mod running;
 mod safety;
+mod settings;
 mod shortcuts;
 mod single_instance;
 mod skills;
 mod tools;
+mod tray;
 mod ui_bridge;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -255,6 +259,12 @@ fn main() -> anyhow::Result<()> {
         return bridge::run_mcp_server();
     }
 
+    // Started with admin rights by the overlay's "Clean" button: clean the Windows temp folders.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == cleaner::ADMIN_ARG) {
+        std::process::exit(cleaner::run_admin_clean(args.get(i + 1).map(std::path::PathBuf::from)));
+    }
+
     // Already open? Show that window instead of starting a second copy.
     let instance = match single_instance::claim() {
         single_instance::Start::First(listener) => listener,
@@ -284,11 +294,7 @@ fn main() -> anyhow::Result<()> {
     instance.listen({
         let weak = ui.as_weak();
         move || {
-            let _ = weak.upgrade_in_event_loop(|ui| {
-                let _ = ui.show();
-                ui.window().set_minimized(false);
-                single_instance::bring_to_front();
-            });
+            let _ = weak.upgrade_in_event_loop(|ui| show_window(&ui));
         }
     });
 
@@ -376,7 +382,7 @@ fn main() -> anyhow::Result<()> {
             let Some(ui) = weak.upgrade() else { return };
             match autostart::set(on) {
                 Ok(()) => ui.set_status(
-                    if on { "AI Desktop Manager will open when you sign in to Windows." } else { "AI Desktop Manager won't open at sign-in." }.into(),
+                    if on { "AI Desktop Manager will start in the tray when you sign in to Windows." } else { "AI Desktop Manager won't start at sign-in." }.into(),
                 ),
                 Err(e) => ui.set_status(format!("Couldn't change Start with Windows: {e:#}").into()),
             }
@@ -611,9 +617,97 @@ fn main() -> anyhow::Result<()> {
     ui.on_win_close(frame::close);
     // The real window only exists once the event loop is running, so set it up just after
     // start-up: take the title bar off and colour the window border to match.
-    slint::Timer::single_shot(std::time::Duration::from_millis(30), || {
-        single_instance::style_title_bar();
-        frame::install();
+    slint::Timer::single_shot(std::time::Duration::from_millis(30), || set_up_frame(200));
+
+    // Shortcut overlay: a glass panel over any app, opened with the two keys set in Settings.
+    let overlay_win = OverlayWindow::new()?;
+
+    // Tray mode: an icon in the notification area; closing the window hides it there.
+    // Its hidden window also receives the overlay's shortcut.
+    let tray_ok = tray::install({
+        let weak = ui.as_weak();
+        let overlay_weak = overlay_win.as_weak();
+        move |action| match action {
+            tray::Action::Overlay => {
+                if let (Some(ui), Some(ov)) = (weak.upgrade(), overlay_weak.upgrade()) {
+                    if ui.get_overlay_enabled() {
+                        overlay::toggle(&ui, &ov);
+                    }
+                }
+            }
+            tray::Action::Open => {
+                if let Some(ui) = weak.upgrade() {
+                    show_window(&ui);
+                }
+            }
+            tray::Action::Quit => {
+                if let Some(ui) = weak.upgrade() {
+                    let _ = ui.hide();
+                }
+                tray::remove();
+                let _ = slint::quit_event_loop();
+            }
+        }
+    });
+    if !tray_ok {
+        eprintln!("could not add the tray icon: closing the window will quit the app");
+    }
+    let prefs = Rc::new(std::cell::RefCell::new(settings::load()));
+    apply_overlay_settings(&ui, &prefs.borrow());
+    overlay::set_position(&prefs.borrow().overlay_position, &overlay_win);
+    wire_overlay(&ui, &overlay_win, &prefs);
+    // Keep the overlay's CPU / memory / GPU meters current while they show.
+    let overlay_stats = slint::Timer::default();
+    overlay_stats.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(1), {
+        let (weak, ov) = (ui.as_weak(), overlay_win.as_weak());
+        move || {
+            if let (Some(ui), Some(ov)) = (weak.upgrade(), ov.upgrade()) {
+                if ov.get_page() == 1 && ov.window().is_visible() {
+                    overlay::refresh_stats(&ui, &ov);
+                }
+            }
+        }
+    });
+    overlay_win.on_clean_temp({
+        let (weak, ov) = (ui.as_weak(), overlay_win.as_weak());
+        move || {
+            if let (Some(ui), Some(ov)) = (weak.upgrade(), ov.upgrade()) {
+                overlay::clean_temp(&ui, &ov);
+            }
+        }
+    });
+    ui.on_clean_temp({
+        let (weak, ov) = (ui.as_weak(), overlay_win.as_weak());
+        move || {
+            if let (Some(ui), Some(ov)) = (weak.upgrade(), ov.upgrade()) {
+                overlay::clean_temp(&ui, &ov);
+            }
+        }
+    });
+    ui.on_clean_refresh({
+        let (weak, ov) = (ui.as_weak(), overlay_win.as_weak());
+        move || {
+            if let (Some(ui), Some(ov)) = (weak.upgrade(), ov.upgrade()) {
+                overlay::refresh_clean(&ui, &ov, None);
+            }
+        }
+    });
+    overlay_win.on_page_changed({
+        let (weak, ov) = (ui.as_weak(), overlay_win.as_weak());
+        move |page| {
+            if let (Some(ui), Some(ov)) = (weak.upgrade(), ov.upgrade()) {
+                overlay::page_changed(&ui, &ov, page);
+            }
+        }
+    });
+
+    ui.window().on_close_requested(|| {
+        if tray::is_active() {
+            tray::hint_once();
+        } else {
+            let _ = slint::quit_event_loop();
+        }
+        slint::CloseRequestResponse::HideWindow
     });
     // Maximise / restore icon on the button follows the window (also after Win+Up, snapping,
     // double-clicking the drag area...).
@@ -629,6 +723,160 @@ fn main() -> anyhow::Result<()> {
             }
         }
     });
-    ui.run()?;
+
+    // Started by Windows at sign-in ("Start with Windows"): stay in the tray until clicked.
+    let start_in_tray = tray_ok && std::env::args().any(|a| a == autostart::TRAY_ARG);
+    if !start_in_tray {
+        ui.show()?;
+    }
+    // Keeps running while the window is hidden in the tray; only Quit (or closing the window
+    // when there's no tray icon) ends it.
+    slint::run_event_loop_until_quit()?;
+    tray::remove();
     Ok(())
+}
+
+/// Shows the overlay settings on the Settings page and registers (or drops) its shortcut.
+fn apply_overlay_settings(ui: &AppWindow, s: &settings::Settings) {
+    let label = s.overlay_hotkey.label();
+    ui.set_overlay_enabled(s.overlay_enabled);
+    ui.set_overlay_hotkey(label.clone().into());
+    ui.set_overlay_hotkey_mod(s.overlay_hotkey.modifier_label().into());
+    ui.set_overlay_hotkey_key(s.overlay_hotkey.key_label().into());
+    ui.set_overlay_position(s.overlay_position.clone().into());
+    if !s.overlay_enabled {
+        tray::clear_hotkey();
+        ui.set_overlay_error("".into());
+        return;
+    }
+    let ok = s.overlay_hotkey.vk().is_some_and(|vk| tray::set_hotkey(s.overlay_hotkey.modifier, vk));
+    ui.set_overlay_error(if ok { String::new() } else { format!("Another app already uses {label}. Pick other keys.") }.into());
+}
+
+/// The Settings page's overlay controls, and the overlay's own buttons and keys.
+fn wire_overlay(ui: &AppWindow, overlay_win: &OverlayWindow, prefs: &Rc<std::cell::RefCell<settings::Settings>>) {
+    ui.on_set_overlay_enabled({
+        let (weak, ov, prefs) = (ui.as_weak(), overlay_win.as_weak(), prefs.clone());
+        move |on| {
+            let Some(ui) = weak.upgrade() else { return };
+            prefs.borrow_mut().overlay_enabled = on;
+            if let Err(e) = settings::save(&prefs.borrow()) {
+                ui.set_status(format!("Couldn't save the setting: {e:#}").into());
+            }
+            apply_overlay_settings(&ui, &prefs.borrow());
+            if !on {
+                if let Some(ov) = ov.upgrade() {
+                    overlay::hide(&ov);
+                }
+            }
+        }
+    });
+    // While the keys are being recorded, the old shortcut is let go, or pressing it again would
+    // open the overlay instead of reaching the recorder.
+    ui.on_overlay_recording({
+        let (weak, prefs) = (ui.as_weak(), prefs.clone());
+        move |on| {
+            let Some(ui) = weak.upgrade() else { return };
+            if on {
+                tray::clear_hotkey();
+                ui.set_overlay_error("".into());
+            } else {
+                apply_overlay_settings(&ui, &prefs.borrow());
+            }
+        }
+    });
+    ui.on_set_overlay_hotkey({
+        let (weak, prefs) = (ui.as_weak(), prefs.clone());
+        move |ctrl, alt, shift, win, text| {
+            let Some(ui) = weak.upgrade() else { return };
+            let hotkey = match settings::hotkey_from_press(ctrl, alt, shift, win, &text) {
+                Ok(h) => h,
+                Err(msg) => {
+                    apply_overlay_settings(&ui, &prefs.borrow());
+                    ui.set_overlay_error(msg.into());
+                    return;
+                }
+            };
+            let free = hotkey.vk().is_some_and(|vk| tray::set_hotkey(hotkey.modifier, vk));
+            if !free {
+                apply_overlay_settings(&ui, &prefs.borrow());
+                ui.set_overlay_error(format!("Another app already uses {}. Pick other keys.", hotkey.label()).into());
+                return;
+            }
+            prefs.borrow_mut().overlay_hotkey = hotkey.clone();
+            if let Err(e) = settings::save(&prefs.borrow()) {
+                ui.set_status(format!("Couldn't save the setting: {e:#}").into());
+            }
+            apply_overlay_settings(&ui, &prefs.borrow());
+            ui.set_status(format!("Press {} in any app to open your shortcuts.", hotkey.label()).into());
+        }
+    });
+    ui.on_set_overlay_position({
+        let (weak, ov, prefs) = (ui.as_weak(), overlay_win.as_weak(), prefs.clone());
+        move |position| {
+            let Some(ui) = weak.upgrade() else { return };
+            prefs.borrow_mut().overlay_position = position.to_string();
+            if let Err(e) = settings::save(&prefs.borrow()) {
+                ui.set_status(format!("Couldn't save the setting: {e:#}").into());
+            }
+            ui.set_overlay_position(position.clone());
+            if let Some(ov) = ov.upgrade() {
+                overlay::set_position(&position, &ov);
+            }
+        }
+    });
+    ui.on_preview_overlay({
+        let (weak, ov) = (ui.as_weak(), overlay_win.as_weak());
+        move || {
+            if let (Some(ui), Some(ov)) = (weak.upgrade(), ov.upgrade()) {
+                overlay::toggle(&ui, &ov);
+            }
+        }
+    });
+
+    overlay_win.on_open({
+        let (weak, ov) = (ui.as_weak(), overlay_win.as_weak());
+        move |index| {
+            let (Some(ui), Some(ov)) = (weak.upgrade(), ov.upgrade()) else { return };
+            if index < 0 || index as usize >= ov.get_items().row_count() {
+                return; // a number with no shortcut behind it
+            }
+            // The overlay stays up: only its shortcut closes it.
+            if let Some((target, args)) = overlay::target(&ui, index as usize) {
+                ui.invoke_open_shortcut(target, args);
+            }
+        }
+    });
+    overlay_win.on_open_app({
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_page("shortcuts".into());
+                show_window(&ui);
+            }
+        }
+    });
+}
+
+/// Brings the main window back (from the tray, minimised, or behind other windows).
+fn show_window(ui: &AppWindow) {
+    let _ = ui.show();
+    ui.window().set_minimized(false);
+    single_instance::bring_to_front();
+    // If the window was made anew while it was hidden, take its title bar off again.
+    slint::Timer::single_shot(std::time::Duration::ZERO, || set_up_frame(200));
+}
+
+/// Takes the Windows title bar off the main window and colours its border. The window can take
+/// a moment to appear (slower in debug builds), so keep looking until it does instead of trying
+/// once: a missed try leaves the Windows title bar on.
+fn set_up_frame(tries_left: u32) {
+    if single_instance::own_windows().is_empty() {
+        if tries_left > 0 {
+            slint::Timer::single_shot(std::time::Duration::from_millis(30), move || set_up_frame(tries_left - 1));
+        }
+        return;
+    }
+    single_instance::style_title_bar();
+    frame::install();
 }

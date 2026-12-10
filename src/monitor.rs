@@ -4,7 +4,8 @@
 //! Cheap numbers refresh every 2 s. Anything that needs a PowerShell or
 //! `nvidia-smi` call (GPU, temperatures, disk health, startup apps) refreshes
 //! slowly in a second task. Everything heavy only runs while the Monitor page
-//! is open (`ACTIVE`). Values Windows won't give us show as "not available".
+//! is open, or the shortcut overlay shows its system page (`active()`). Values Windows won't
+//! give us show as "not available".
 
 use crate::tools::human_size;
 use crate::ui_bridge::Ui;
@@ -18,7 +19,14 @@ use tokio::process::Command;
 use tokio::sync::Notify;
 
 /// Set by the UI when the Monitor page is shown / hidden.
-static ACTIVE: AtomicBool = AtomicBool::new(false);
+static PAGE: AtomicBool = AtomicBool::new(false);
+/// Set when the shortcut overlay's system page (CPU / memory / GPU) is shown / hidden.
+static OVERLAY: AtomicBool = AtomicBool::new(false);
+
+/// Readings are taken while anything shows them.
+fn active() -> bool {
+    PAGE.load(Ordering::Relaxed) || OVERLAY.load(Ordering::Relaxed)
+}
 /// Wakes the sleeping loops when the page opens, so a closed page costs no wake-ups at all.
 static WAKE: Notify = Notify::const_new();
 /// Windows reported no CPU temperature sensors; don't look again.
@@ -26,7 +34,15 @@ static NO_TEMP_SENSORS: AtomicBool = AtomicBool::new(false);
 
 /// Called by the UI when the Monitor page is shown or hidden.
 pub fn set_active(on: bool) {
-    ACTIVE.store(on, Ordering::Relaxed);
+    PAGE.store(on, Ordering::Relaxed);
+    if on {
+        WAKE.notify_waiters();
+    }
+}
+
+/// Called when the overlay's system page is shown or hidden.
+pub fn set_overlay_active(on: bool) {
+    OVERLAY.store(on, Ordering::Relaxed);
     if on {
         WAKE.notify_waiters();
     }
@@ -34,7 +50,7 @@ pub fn set_active(on: bool) {
 
 /// Sleeps until the page is opened. The timeout covers a wake-up that fired just before we started waiting.
 async fn wait_until_active() {
-    while !ACTIVE.load(Ordering::Relaxed) {
+    while !active() {
         let _ = tokio::time::timeout(Duration::from_secs(10), WAKE.notified()).await;
     }
 }
@@ -102,7 +118,7 @@ pub async fn run(ui: Ui) {
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        if ACTIVE.load(Ordering::Relaxed) {
+        if active() {
             tick.tick().await;
         } else {
             wait_until_active().await;

@@ -2,6 +2,13 @@
 
 A native desktop assistant built with **Rust + Tokio + Slint** that uses Claude to inspect and tidy your machine.
 
+- Tray mode (`src/tray.rs`): closing the window keeps the app running in the notification area;
+  click the icon to open it, right-click › Quit to exit. "Start with Windows" starts it in the
+  tray (`--tray`). If the tray icon can't be added, closing the window quits as before.
+- Shortcut overlay (`src/overlay.rs`): a frosted-glass panel (Windows 11 acrylic) at the bottom
+  of the screen, over any app, with your first 10 shortcuts numbered 1–9, 0. Opened with a
+  two-key shortcut set on the Settings page (default Alt + Q, saved in
+  `%LOCALAPPDATA%\AI Desktop Manager\settings.json`); press a number to open, Esc to close.
 - Live CPU / memory gauges in the sidebar (Tokio interval task + `sysinfo`)
 - Chat with Claude, which can call local tools:
   - `get_known_folders`, `get_system_info`, `list_processes`, `list_directory` (read-only)

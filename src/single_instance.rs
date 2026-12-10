@@ -89,7 +89,9 @@ pub fn bring_to_front() {
 pub fn own_windows() -> Vec<windows::Win32::Foundation::HWND> {
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindow, GetWindowThreadProcessId, IsWindowVisible, GW_OWNER};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
+    };
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let found = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
         found.push(hwnd);
@@ -103,7 +105,19 @@ pub fn own_windows() -> Vec<windows::Win32::Foundation::HWND> {
             .filter(|&h| {
                 let mut pid = 0u32;
                 GetWindowThreadProcessId(h, Some(&mut pid));
-                pid == me && IsWindowVisible(h).as_bool() && !GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid())
+                if pid != me || !IsWindowVisible(h).as_bool() || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+                    return false;
+                }
+                // winit's 16×16 helper window reports itself as visible; it's not the app window.
+                let mut class = [0u16; 64];
+                let n = GetClassNameW(h, &mut class) as usize;
+                if String::from_utf16_lossy(&class[..n]).starts_with("Winit Thread Event Target") {
+                    return false;
+                }
+                // The shortcut overlay is its own window, not the main one.
+                let mut title = [0u16; 64];
+                let n = GetWindowTextW(h, &mut title) as usize;
+                String::from_utf16_lossy(&title[..n]) != crate::overlay::TITLE
             })
             .collect()
     }

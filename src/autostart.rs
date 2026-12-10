@@ -9,15 +9,24 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const VALUE: &str = "AI Desktop Manager";
 
-/// The command Windows runs at sign-in: this program, quoted.
-fn command() -> Result<String> {
+/// Passed when Windows starts the app at sign-in: it starts in the tray, without a window.
+pub const TRAY_ARG: &str = "--tray";
+
+/// This program, quoted.
+fn exe() -> Result<String> {
     Ok(format!("\"{}\"", std::env::current_exe()?.display()))
+}
+
+/// The command Windows runs at sign-in: this program, started in the tray.
+fn command() -> Result<String> {
+    Ok(format!("{} {TRAY_ARG}", exe()?))
 }
 
 /// On: there's an entry, it starts this copy of the app, and Task Manager hasn't turned it off.
 pub fn is_enabled() -> bool {
     let Some(cmd) = imp::get_string(RUN_KEY, VALUE) else { return false };
-    let this = command().map(|c| c.eq_ignore_ascii_case(&cmd)).unwrap_or(false);
+    // Entries made before tray mode have no `--tray`; they still count.
+    let this = [command(), exe()].into_iter().flatten().any(|c| c.eq_ignore_ascii_case(&cmd));
     let turned_off = imp::get_binary(APPROVED_KEY, VALUE).and_then(|b| b.first().copied()).is_some_and(|b| b & 1 == 1);
     this && !turned_off
 }

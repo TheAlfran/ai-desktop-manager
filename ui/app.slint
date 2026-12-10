@@ -75,6 +75,13 @@ export struct ChatMessage {
 }
 
 // Monitor page.
+export struct CleanSpot {
+    label: string,  // what you'd type in Win + R: "temp", "prefetch", "%temp%"
+    path: string,   // C:\Windows\Temp ...
+    size: string,   // "1.2 GB", or "—" when only an administrator may look
+    note: string,   // "412 files", "Needs admin", "Freed 230 MB"
+}
+
 export struct MetricInfo {
     label: string,
     value: float, // 0.0 ..= 1.0
@@ -724,6 +731,28 @@ component Tag inherits Text {
     vertical-alignment: center;
 }
 
+// Key cap on the Settings page ("Alt", "Q").
+component SettingsKeyCap inherits Rectangle {
+    in property <string> text;
+    in property <bool> live;   // being pressed right now (recording)
+    height: 26px;
+    width: max(26px, cap.preferred-width + 16px);
+    border-radius: 7px;
+    background: @linear-gradient(180deg, #ffffff1f 0%, #ffffff0d 100%);
+    border-width: 1px;
+    border-color: root.live ? #d97757b3 : #ffffff2e;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: #00000066;
+    cap := Text {
+        text: root.text;
+        font-size: 12px;
+        font-weight: 600;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 // ---- Window ------------------------------------------------------------------
 
 export component AppWindow inherits Window {
@@ -751,6 +780,12 @@ export component AppWindow inherits Window {
     in property <[ProcInfo]> mon-top-mem;
     in property <string> mon-startup;
     callback monitor-visible(bool); // the Monitor page was opened / closed
+    // Clean up page (src/cleaner.rs), shared with the overlay's third page.
+    in property <[CleanSpot]> clean-spots;
+    in property <bool> cleaning;
+    in property <string> clean-total: "…"; // what can be measured, e.g. "12.2 MB"
+    callback clean-refresh();
+    callback clean-temp();
     in property <int> hist-total;           // sidebar badge on History: all downloads found
     in property <string> account-initials: "PC";
     in property <string> account-title;     // "Claude Pro"
@@ -777,7 +812,7 @@ export component AppWindow inherits Window {
     callback ask-safe();
     in property <string> auth-kind: "none"; // "plan" = Claude Code signed in | "plan-none" = not ready | "none" = not checked yet
     in property <string> auth-text: "Looking for Claude Code…";
-    in-out property <string> page: "chat"; // "chat" | "monitor" | "history" | "tools" | "about"
+    in-out property <string> page: "chat"; // "chat" | "monitor" | "cleanup" | "history" | "tools" | "settings" | "about"
     in-out property <string> tools-tab: "tools"; // "tools" | "rules" | "skills" | "mcp"
     in property <[ToolInfo]> tools;
     in property <string> app-version;
@@ -798,6 +833,31 @@ export component AppWindow inherits Window {
     in-out property <bool> autostart;              // "Start with Windows" is on
     in property <bool> autostart-dev;              // a `cargo run` build: the switch is off-limits
     callback set-autostart(bool);
+    // Settings page: the shortcut overlay (src/overlay.rs) and the two keys that open it.
+    in-out property <bool> overlay-enabled;
+    in property <string> overlay-hotkey;      // "Alt + Q"
+    in property <string> overlay-hotkey-mod;  // "Alt"
+    in property <string> overlay-hotkey-key;  // "Q"
+    in property <string> overlay-error;       // why the last keys didn't work ("" = fine)
+    callback set-overlay-enabled(bool);
+    callback set-overlay-hotkey(bool, bool, bool, bool, string); // ctrl, alt, shift, win, key text
+    callback overlay-recording(bool);         // the recorder started (true) / stopped (false)
+    callback preview-overlay();
+    in property <string> overlay-position: "bottom-center"; // top-/bottom- + left/center/right
+    callback set-overlay-position(string);
+    property <bool> recording-keys;   // the Settings recorder is waiting for two keys
+    property <string> rec-mod;        // modifier held so far while recording ("Ctrl"...)
+    function start-recording() {
+        root.recording-keys = true;
+        root.rec-mod = "";
+        root.overlay-recording(true);
+        recorder.focus();
+    }
+    function stop-recording() {
+        root.recording-keys = false;
+        root.rec-mod = "";
+        root.overlay-recording(false);
+    }
     callback save-rule(string, string, string); // id ("" = new), title, text
     callback delete-rule(string);
     // Shortcuts page: one-click folders, apps, files and links.
@@ -846,7 +906,7 @@ export component AppWindow inherits Window {
     callback win-toggle-maximize();
     callback win-close();
     // Height of the top bar and of the sidebar's header: their bottom lines meet.
-    property <length> top-bar-h: 52px;
+    property <length> top-bar-h: 44px;
     // The sidebar's header (computer name): taller, so the name and OS line have room.
     property <length> side-head-h: 76px;
 
@@ -867,6 +927,7 @@ export component AppWindow inherits Window {
     changed page => {
         root.monitor-visible(root.page == "monitor");
         if root.page == "history" { root.history-refresh(); }
+        if root.page == "cleanup" { root.clean-refresh(); }
     }
 
     // Live "1m 40s" timer next to the current step while a reply is being worked out.
@@ -909,16 +970,18 @@ export component AppWindow inherits Window {
                 spacing: 8px; // room between the pages
 
                 // This computer, and the collapse arrow. Taller than the top bar for breathing room;
-                // the name and the arrow line up with the page title beside them.
-                HorizontalLayout {
+                // the name lines up with the page title beside it, and the arrow is centred on the
+                // name + Windows lines (on the page title when the sidebar is collapsed).
+                VerticalLayout {
                     height: root.side-head-h;
-                    padding-top: (root.top-bar-h - 28px) / 2; // arrow centred on the page title
+                    alignment: start;
+                    padding-top: (root.top-bar-h - 28px) / 2 + (root.sidebar-collapsed ? 0px : 3px);
+                HorizontalLayout {
                     padding-left: root.sidebar-collapsed ? 0px : 4px;
                     spacing: 8px;
                     if !root.sidebar-collapsed: VerticalLayout {
                         horizontal-stretch: 1;
                         alignment: start;
-                        padding-top: 3px; // name centred on the page title too
                         spacing: 5px;
                         HorizontalLayout {
                             spacing: 8px;
@@ -953,7 +1016,7 @@ export component AppWindow inherits Window {
                         if root.host-os != "": Text { text: root.host-os; font-size: 12.5px; color: Theme.muted; overflow: elide; }
                     }
                     VerticalLayout {
-                        alignment: start;
+                        alignment: center;
                         IconButton {
                             width: root.sidebar-collapsed ? 44px : 28px;
                             height: 28px;
@@ -961,6 +1024,7 @@ export component AppWindow inherits Window {
                             clicked => { root.sidebar-collapsed = !root.sidebar-collapsed; }
                         }
                     }
+                }
                 }
                 Rectangle { height: 14px; } // the pages start a little below the header
 
@@ -978,6 +1042,7 @@ export component AppWindow inherits Window {
                     clicked => { root.page = "chat"; }
                 }
                 NavItem { collapsed: root.sidebar-collapsed; label: "Monitor"; icon: "\u{E9D2}"; selected: root.page == "monitor"; clicked => { root.page = "monitor"; } }
+                NavItem { collapsed: root.sidebar-collapsed; label: "Clean up"; icon: "\u{E74D}"; selected: root.page == "cleanup"; clicked => { root.page = "cleanup"; } }
                 NavItem {
                     collapsed: root.sidebar-collapsed;
                     label: "Shortcuts"; icon: "\u{E8A7}";
@@ -1066,9 +1131,11 @@ export component AppWindow inherits Window {
                 Text {
                     text: root.page == "chat" ? "Assistant chat"
                         : root.page == "monitor" ? "Monitor"
+                        : root.page == "cleanup" ? "Clean up"
                         : root.page == "shortcuts" ? "Shortcuts"
                         : root.page == "history" ? "History"
                         : root.page == "tools" ? "Tools & Safety"
+                        : root.page == "settings" ? "Settings"
                         : "About";
                     font-size: 15px; font-weight: 600; color: Theme.text;
                     vertical-alignment: center;
@@ -1094,6 +1161,16 @@ export component AppWindow inherits Window {
                         icon-size: 15px;
                         active: root.page == "tools";
                         clicked => { root.page = "tools"; }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: "\u{E713}"; // Settings (gear)
+                        idle-color: Theme.text2;
+                        icon-size: 15px;
+                        active: root.page == "settings";
+                        clicked => { root.page = "settings"; }
                     }
                 }
                 VerticalLayout {
@@ -1902,6 +1979,95 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+            }
+            }
+        }
+
+        // ---- Clean up ----------------------------------------------------
+        ScrollView {
+            width: parent.width;
+            content-width: self.visible-width;
+            height: parent.height;
+            visible: root.page == "cleanup";
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-top: 20px;
+                padding-bottom: 24px;
+            VerticalLayout {
+                alignment: start;
+                horizontal-stretch: 1;
+                spacing: 14px;
+
+                PageHeader {
+                    title: "Clean temp files";
+                    subtitle: "The temp folders you'd normally empty by hand from Win + R.";
+                }
+
+                Card {
+                    VerticalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 18px;
+                        padding-bottom: 8px;
+                        spacing: 0px;
+
+                        // Total and the one button.
+                        HorizontalLayout {
+                            spacing: 10px;
+                            padding-bottom: 14px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                horizontal-stretch: 1;
+                                Text { text: "Temp files found"; font-size: 12px; color: Theme.muted; }
+                                Text { text: root.clean-total; font-size: 26px; font-weight: 700; color: Theme.text; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: "\u{E72C}";
+                                    idle-color: Theme.muted;
+                                    icon-size: 14px;
+                                    clicked => { if !root.cleaning { root.clean-refresh(); } }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Btn {
+                                    text: root.cleaning ? "Cleaning…" : "Clean";
+                                    kind: "primary";
+                                    min-w: 96px;
+                                    enabled: !root.cleaning;
+                                    clicked => { root.clean-temp(); }
+                                }
+                            }
+                        }
+
+                        for spot in (root.clean-spots.length == 0 ? [
+                            { label: "temp", path: "", size: "…", note: "" },
+                            { label: "prefetch", path: "", size: "…", note: "" },
+                            { label: "%temp%", path: "", size: "…", note: "" },
+                        ] : root.clean-spots): VerticalLayout {
+                            Rectangle { height: 1px; background: Theme.line-soft; }
+                            HorizontalLayout {
+                                height: 46px;
+                                spacing: 12px;
+                                Text { text: spot.label; width: 84px; font-size: 13px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                                Text { text: spot.path; font-size: 12px; color: Theme.faint; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                Text { text: spot.note; font-size: 12px; color: Theme.muted; vertical-alignment: center; horizontal-alignment: right; }
+                                Text { text: spot.size; width: 72px; font-size: 13px; font-weight: 600; color: Theme.text; vertical-alignment: center; horizontal-alignment: right; }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Windows asks before clearing its own two folders. Files in use are skipped, nothing goes to the Recycle Bin, and no permissions are changed.";
+                    font-size: 12px;
+                    color: Theme.faint;
+                    wrap: word-wrap;
+                }
             }
             }
         }
@@ -2757,21 +2923,263 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         padding: 16px;
                         spacing: 6px;
-                        Text { text: "Settings"; font-size: 13.5px; font-weight: 600; color: Theme.text; }
+                        Text { text: "Chat model"; font-size: 13.5px; font-weight: 600; color: Theme.text; }
+                        Text {
+                            text: "Chat uses the Claude Code app signed in with your Claude plan; no API key is needed. To pick a model, set CLAUDE_MODEL (e.g. sonnet or opus) in a .env file next to the app, then restart it.";
+                            color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+            }
+        }
+
+        // ---- Settings --------------------------------------------------
+        settings-scroll := ScrollView {
+            width: parent.width;
+            content-width: self.visible-width;
+            height: parent.height;
+            visible: root.page == "settings";
+            HorizontalLayout {
+                // Full width: the wrapped descriptions would otherwise shrink the cards.
+                width: settings-scroll.visible-width;
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-top: 20px;
+                padding-bottom: 24px;
+            VerticalLayout {
+                alignment: start;
+                horizontal-stretch: 1;
+                spacing: 8px;
+
+                PageHeader {
+                    title: "Settings";
+                    subtitle: "The overlay and how the app starts.";
+                }
+
+                // Shortcut overlay.
+                VerticalLayout { padding-top: 10px; Text { text: "OVERLAY"; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; color: Theme.faint; } }
+                Card {
+                    VerticalLayout {
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+                        spacing: 0px;
+
+                        HorizontalLayout {
+                            spacing: 14px;
+                            padding-top: 14px;
+                            padding-bottom: 14px;
+                            VerticalLayout {
+                                spacing: 3px;
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text { text: "Shortcut overlay"; font-size: 13px; font-weight: 600; color: Theme.text2; }
+                                Text {
+                                    text: "Your shortcuts, system meters and a temp cleaner, floating over any app.";
+                                    color: Theme.muted; font-size: 12px; wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Toggle {
+                                    checked: root.overlay-enabled;
+                                    toggled(on) => {
+                                        if root.recording-keys { root.stop-recording(); }
+                                        root.set-overlay-enabled(on);
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: Theme.line-soft; }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            padding-top: 14px;
+                            padding-bottom: 14px;
+                            opacity: root.overlay-enabled ? 1 : 0.45;
+                            VerticalLayout {
+                                spacing: 3px;
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text { text: "Shortcut"; font-size: 13px; font-weight: 600; color: Theme.text2; }
+                                Text {
+                                    text: root.recording-keys
+                                        ? "Press the two keys now. Esc cancels."
+                                        : "Opens and closes the overlay.";
+                                    color: root.recording-keys ? Theme.sky-soft : Theme.muted;
+                                    font-size: 12px; wrap: word-wrap;
+                                }
+                            }
+                            // The keys, as key caps.
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    // While recording: a soft accent tint behind the caps (no second border).
+                                    height: 36px;
+                                    width: caps.preferred-width + 20px;
+                                    border-radius: 10px;
+                                    background: root.recording-keys ? #d977571f : transparent;
+                                    animate background { duration: 150ms; }
+                                    // Catches the two keys while recording (no size: kept out of the layouts).
+                                    recorder := FocusScope {
+                                        width: 0px;
+                                        height: 0px;
+                                        changed has-focus => {
+                                            if !self.has-focus && root.recording-keys { root.stop-recording(); }
+                                        }
+                                        key-pressed(e) => {
+                                            if !root.recording-keys { return reject; }
+                                            if e.text == Key.Escape { root.stop-recording(); return accept; }
+                                            if e.text == Key.Control || e.text == Key.ControlR { root.rec-mod = "Ctrl"; return accept; }
+                                            if e.text == Key.Alt || e.text == Key.AltGr { root.rec-mod = "Alt"; return accept; }
+                                            if e.text == Key.Shift || e.text == Key.ShiftR { root.rec-mod = "Shift"; return accept; }
+                                            if e.text == Key.Meta || e.text == Key.MetaR { root.rec-mod = "Win"; return accept; }
+                                            root.recording-keys = false;
+                                            root.rec-mod = "";
+                                            root.set-overlay-hotkey(e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta, e.text);
+                                            accept
+                                        }
+                                        key-released(e) => {
+                                            if root.recording-keys && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && !e.modifiers.meta {
+                                                root.rec-mod = "";
+                                            }
+                                            accept
+                                        }
+                                    }
+                                    caps := HorizontalLayout {
+                                        // Fill the box and centre the caps in it, both ways.
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        spacing: 6px;
+                                        alignment: center;
+                                        property <string> first: root.recording-keys ? (root.rec-mod != "" ? root.rec-mod : "…") : root.overlay-hotkey-mod;
+                                        property <string> second: root.recording-keys ? "…" : root.overlay-hotkey-key;
+                                        VerticalLayout { alignment: center; SettingsKeyCap { text: caps.first; live: root.recording-keys && root.rec-mod != ""; } }
+                                        Text { text: "+"; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                                        VerticalLayout { alignment: center; SettingsKeyCap { text: caps.second; } }
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Btn {
+                                    text: root.recording-keys ? "Cancel" : "Change";
+                                    enabled: root.overlay-enabled;
+                                    clicked => {
+                                        if root.recording-keys { root.stop-recording(); } else { root.start-recording(); }
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Btn {
+                                    text: "Try it";
+                                    enabled: root.overlay-enabled && !root.recording-keys;
+                                    clicked => { root.preview-overlay(); }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: Theme.line-soft; }
+
+                        // Where the overlay sits: click a spot on the little screen.
                         HorizontalLayout {
                             spacing: 12px;
-                            padding-top: 4px;
-                            padding-bottom: 6px;
+                            padding-top: 14px;
+                            padding-bottom: 14px;
+                            opacity: root.overlay-enabled ? 1 : 0.45;
                             VerticalLayout {
-                                spacing: 2px;
+                                spacing: 3px;
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text { text: "Position"; font-size: 13px; font-weight: 600; color: Theme.text2; }
+                                Text {
+                                    text: (root.overlay-position == "top-left" ? "Top left"
+                                        : root.overlay-position == "top-center" ? "Top center"
+                                        : root.overlay-position == "top-right" ? "Top right"
+                                        : root.overlay-position == "bottom-left" ? "Bottom left"
+                                        : root.overlay-position == "bottom-right" ? "Bottom right"
+                                        : "Bottom center") + " of the screen the mouse is on.";
+                                    color: Theme.muted; font-size: 12px; wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                // A small screen outline; click where the overlay should go.
+                                Rectangle {
+                                    width: 90px;
+                                    height: 56px;
+                                    border-radius: 7px;
+                                    border-width: 1px;
+                                    border-color: Theme.line-strong;
+                                    for spot in [
+                                        { id: "top-left", col: 0, row: 0 },
+                                        { id: "top-center", col: 1, row: 0 },
+                                        { id: "top-right", col: 2, row: 0 },
+                                        { id: "bottom-left", col: 0, row: 1 },
+                                        { id: "bottom-center", col: 1, row: 1 },
+                                        { id: "bottom-right", col: 2, row: 1 },
+                                    ]: Rectangle {
+                                        // A cell (the click target) with a small bar at its edge.
+                                        property <bool> on: root.overlay-position == spot.id;
+                                        width: parent.width / 3;
+                                        height: parent.height / 2;
+                                        x: spot.col * self.width;
+                                        y: spot.row * self.height;
+                                        spot-touch := TouchArea {
+                                            enabled: root.overlay-enabled;
+                                            mouse-cursor: pointer;
+                                            clicked => { root.set-overlay-position(spot.id); }
+                                        }
+                                        Rectangle {
+                                            width: 16px;
+                                            height: 5px;
+                                            border-radius: 2.5px;
+                                            x: spot.col == 0 ? 7px : spot.col == 1 ? (parent.width - self.width) / 2 : parent.width - self.width - 7px;
+                                            y: spot.row == 0 ? 7px : parent.height - self.height - 7px;
+                                            background: parent.on ? Theme.sky : spot-touch.has-hover ? #ffffff59 : #ffffff1f;
+                                            animate background { duration: 120ms; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.overlay-error != "": HorizontalLayout {
+                            spacing: 8px;
+                            padding-bottom: 14px;
+                            Icon { text: "\u{E7BA}"; font-size: 12px; color: Theme.danger; width: 14px; }
+                            Text { text: root.overlay-error; font-size: 12.5px; color: Theme.danger-soft; wrap: word-wrap; horizontal-stretch: 1; }
+                        }
+
+                    }
+                }
+
+                // Startup.
+                VerticalLayout { padding-top: 10px; Text { text: "STARTUP"; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; color: Theme.faint; } }
+                Card {
+                    VerticalLayout {
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        padding-top: 14px;
+                        padding-bottom: 14px;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                spacing: 3px;
                                 horizontal-stretch: 1;
                                 alignment: center;
                                 Text { text: "Start with Windows"; font-size: 13px; font-weight: 600; color: Theme.text2; }
                                 Text {
                                     text: root.autostart-dev
-                                        ? "This is a development build. Turn this on in the installed app, so that's the one Windows opens."
-                                        : "Open AI Desktop Manager when you sign in to this PC. You can also turn it off in Task Manager › Startup apps.";
-                                    color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
+                                        ? "Development build: turn this on in the installed app."
+                                        : "Start in the tray when you sign in.";
+                                    color: Theme.muted; font-size: 12px; wrap: word-wrap;
                                 }
                             }
                             VerticalLayout {
@@ -2782,10 +3190,6 @@ export component AppWindow inherits Window {
                                     toggled(on) => { root.set-autostart(on); }
                                 }
                             }
-                        }
-                        Text {
-                            text: "Chat uses the Claude Code app signed in with your Claude plan; no API key is needed. To pick a model, set CLAUDE_MODEL (e.g. sonnet or opus) in a .env file next to the app, then restart it.";
-                            color: Theme.muted; font-size: 12.5px; wrap: word-wrap;
                         }
                     }
                 }
@@ -3222,5 +3626,471 @@ export component AppWindow inherits Window {
         CaptionButton { glyph: "\u{E921}"; clicked => { root.win-minimize(); } }
         CaptionButton { glyph: root.win-maximized ? "\u{E923}" : "\u{E922}"; clicked => { root.win-toggle-maximize(); } }
         CaptionButton { glyph: "\u{E8BB}"; danger: true; clicked => { root.win-close(); } }
+    }
+}
+
+// ---- Shortcut overlay ----------------------------------------------------------
+// A floating glass panel over any app, in the corner or edge picked in Settings. The user's
+// two-key shortcut opens it, and only that shortcut closes it again (src/overlay.rs).
+
+export struct OverlayItem {
+    name: string,
+    kind: string,
+    icon: image,
+    has-icon: bool,
+    running: bool,
+    col: int,       // its cell in the overlay (rows of up to 10)
+    row: int,
+}
+
+component OverlayTile inherits Rectangle {
+    in property <OverlayItem> item;
+    callback clicked();
+    // A small glass square: the icon sits right on it, the name below, the running dot under it.
+    width: 60px;
+    height: 60px;
+    border-radius: 12px;
+    background: touch.pressed ? #3d3b38f2 : touch.has-hover ? #34322ff0 : #262624e6;
+    drop-shadow-blur: 8px;
+    drop-shadow-color: #00000059;
+    drop-shadow-offset-y: 2px;
+    border-width: 1px;
+    border-color: touch.has-hover ? #ffffff4d : #ffffff1f;
+    animate background, border-color { duration: 120ms; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+
+    if root.item.has-icon: Image {
+        x: (parent.width - self.width) / 2;
+        y: 9px;
+        width: 24px;
+        height: 24px;
+        source: root.item.icon;
+        image-fit: contain;
+    }
+    if !root.item.has-icon: Icon {
+        x: (parent.width - self.width) / 2;
+        y: 9px;
+        width: 24px;
+        height: 24px;
+        text: root.item.kind == "folder" ? "\u{E8B7}" : root.item.kind == "app" ? "\u{E71D}"
+            : root.item.kind == "game" ? "\u{E7FC}" : root.item.kind == "link" ? "\u{E774}"
+            : root.item.kind == "command" ? "\u{E756}" : "\u{E8A5}";
+        font-size: 18px;
+        color: root.item.kind == "folder" ? Theme.warn-strong : Theme.sky-pale;
+    }
+    Text {
+        x: 4px;
+        y: 35px;
+        width: parent.width - 8px;
+        height: 14px;
+        text: root.item.name;
+        font-size: 9.5px;
+        font-weight: 500;
+        color: #ffffffeb;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    // Running dot under the name.
+    if root.item.running: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 51px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.ok;
+    }
+}
+
+export struct OverlayStat {
+    label: string,   // "CPU", "Memory", "GPU"
+    value: float,    // 0.0 ..= 1.0
+    reading: string, // "23%"
+    sub: string,     // "8.2 GB of 16 GB", "54 °C"
+}
+
+// A compact meter: a ring with the reading inside, the label and one detail beside it.
+component OverlayStatTile inherits Rectangle {
+    in property <OverlayStat> stat;
+    in property <color> accent;
+    property <float> v: max(0.0, min(0.999, root.stat.value));
+    width: 128px;
+    height: 60px;
+    border-radius: 12px;
+    background: #262624e6;
+    drop-shadow-blur: 8px;
+    drop-shadow-color: #00000059;
+    drop-shadow-offset-y: 2px;
+    border-width: 1px;
+    border-color: #ffffff1f;
+
+    // The ring: a faint track and the filled part, starting at the top, clockwise.
+    Path {
+        x: 10px;
+        y: 10px;
+        width: 40px;
+        height: 40px;
+        viewbox-width: 40;
+        viewbox-height: 40;
+        stroke: #ffffff1a;
+        stroke-width: 4px;
+        commands: "M 20 4 A 16 16 0 1 1 19.99 4";
+    }
+    if root.v > 0.005: Path {
+        x: 10px;
+        y: 10px;
+        width: 40px;
+        height: 40px;
+        viewbox-width: 40;
+        viewbox-height: 40;
+        stroke: root.accent;
+        stroke-width: 4px;
+        stroke-line-cap: round;
+        commands: "M 20 4 A 16 16 0 " + (root.v > 0.5 ? 1 : 0) + " 1 "
+            + (20 + 16 * sin(root.v * 360deg)) + " " + (20 - 16 * cos(root.v * 360deg));
+    }
+    Text {
+        x: 10px;
+        y: 10px;
+        width: 40px;
+        height: 40px;
+        text: root.stat.reading;
+        font-size: root.stat.reading.character-count <= 3 ? 11px : 9px;
+        font-weight: 700;
+        color: #ffffff;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    Text {
+        x: 58px;
+        y: 14px;
+        width: parent.width - 64px;
+        text: root.stat.label;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #ffffffeb;
+        overflow: elide;
+    }
+    Text {
+        x: 58px;
+        y: 32px;
+        width: parent.width - 64px;
+        text: root.stat.sub;
+        font-size: 9.5px;
+        color: #ffffff99;
+        overflow: elide;
+    }
+}
+
+// A slim arrow at the panel's side that flips to the other page.
+// A small square button above the overlay with a solid arrow that flips to the other page.
+component OverlayArrow inherits Rectangle {
+    in property <bool> right;
+    callback clicked();
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: arrow-touch.pressed ? #3d3b38f2 : arrow-touch.has-hover ? #34322ff0 : #262624e6;
+    border-width: 1px;
+    border-color: arrow-touch.has-hover ? #ffffff4d : #ffffff1f;
+    drop-shadow-blur: 6px;
+    drop-shadow-color: #00000059;
+    drop-shadow-offset-y: 1px;
+    animate background, border-color { duration: 120ms; }
+    arrow-touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    // Solid triangle.
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 7px;
+        height: 9px;
+        viewbox-width: 7;
+        viewbox-height: 9;
+        fill: arrow-touch.has-hover ? #ffffff : #ffffffbf;
+        commands: root.right ? "M 0 0 L 7 4.5 L 0 9 Z" : "M 7 0 L 0 4.5 L 7 9 Z";
+    }
+}
+
+
+// One folder the cleaner empties: its Win + R name, its size, and a short note.
+component OverlayCleanTile inherits Rectangle {
+    in property <CleanSpot> spot;
+    width: 110px;
+    height: 60px;
+    border-radius: 12px;
+    background: #262624e6;
+    border-width: 1px;
+    border-color: #ffffff1f;
+    drop-shadow-blur: 8px;
+    drop-shadow-color: #00000059;
+    drop-shadow-offset-y: 2px;
+    Icon {
+        x: 10px;
+        y: 9px;
+        width: 14px;
+        height: 14px;
+        text: "\u{E8B7}";
+        font-size: 11px;
+        color: Theme.warn-strong;
+    }
+    Text {
+        x: 28px;
+        y: 8px;
+        width: parent.width - 36px;
+        height: 16px;
+        text: root.spot.label;
+        font-size: 11px;
+        font-weight: 600;
+        color: #ffffffeb;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: 10px;
+        y: 25px;
+        width: parent.width - 20px;
+        text: root.spot.size;
+        font-size: 14px;
+        font-weight: 700;
+        color: #ffffff;
+        overflow: elide;
+    }
+    Text {
+        x: 10px;
+        y: 43px;
+        width: parent.width - 20px;
+        text: root.spot.note;
+        font-size: 9.5px;
+        color: #ffffff99;
+        overflow: elide;
+    }
+}
+
+// The one-click "Clean" button.
+component OverlayCleanButton inherits Rectangle {
+    in property <bool> busy;
+    callback clicked();
+    width: 60px;
+    height: 60px;
+    border-radius: 12px;
+    background: root.busy ? #c9644280 : clean-touch.pressed ? #b5583a : clean-touch.has-hover ? #d97757 : #c96442e6;
+    border-width: 1px;
+    border-color: #ffffff2e;
+    drop-shadow-blur: 8px;
+    drop-shadow-color: #00000059;
+    drop-shadow-offset-y: 2px;
+    animate background { duration: 120ms; }
+    clean-touch := TouchArea {
+        enabled: !root.busy;
+        mouse-cursor: root.busy ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: 10px;
+        width: 22px;
+        height: 22px;
+        text: root.busy ? "\u{E895}" : "\u{E74D}";
+        font-size: 18px;
+        color: #ffffff;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    Text {
+        x: 4px;
+        y: 36px;
+        width: parent.width - 8px;
+        height: 14px;
+        text: root.busy ? "Cleaning…" : "Clean";
+        font-size: 10px;
+        font-weight: 600;
+        color: #ffffff;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+}
+
+export component OverlayWindow inherits Window {
+    title: "AI Desktop Manager overlay";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    in property <[OverlayItem]> items;
+    in property <int> rows: 1;         // a new row after every 10 shortcuts
+    in property <int> cols: 1;         // up to 10
+    in property <[OverlayStat]> stats; // CPU, memory, GPU (empty until the first reading)
+    in-out property <int> page: 0;     // 0: shortcuts, 1: CPU / memory / GPU, 2: clean temp files
+    in property <[CleanSpot]> clean-spots;
+    in property <bool> cleaning;
+    callback clean-temp();
+    callback open(int);                // index into items
+    callback open-app();               // "Open Shortcuts": the app's Shortcuts page
+    callback page-changed(int);
+
+    // The window is the panel: Windows blurs what's behind it (acrylic), rounds its corners and
+    // draws its shadow (src/overlay.rs), so there's no room left around it.
+    property <length> margin: 0px;
+    property <length> pad: 12px;
+    property <length> gap: 6px;
+    property <length> tile: 60px;
+    // Rows of up to 10 small tiles (src/overlay.rs).
+    property <int> shown: root.items.length;
+    property <length> grid-w: root.cols * root.tile + (root.cols - 1) * root.gap;
+    property <length> grid-h: root.rows * root.tile + (root.rows - 1) * root.gap;
+    // One row with every shortcut; 4 fit in view, the mouse wheel scrolls to the rest.
+    property <int> in-view: min(root.cols, 4);
+    property <length> view-w: root.in-view * root.tile + (root.in-view - 1) * root.gap;
+    // Two small arrow buttons above the tiles flip between the pages.
+    property <length> side: 0px;
+    property <length> arrows-h: 22px + 6px;
+    property <length> stats-w: 3 * 128px + 2 * root.gap;
+    // The "no shortcuts" message needs a wider panel.
+    property <length> clean-w: 3 * 110px + 60px + 3 * root.gap;
+    property <length> content-w: root.page == 2 ? root.clean-w : root.page == 1 ? root.stats-w : root.shown == 0 ? 396px : root.view-w;
+    property <length> content-h: root.page >= 1 ? 60px : root.shown == 0 ? 76px : root.grid-h;
+    width: root.content-w + 2 * root.pad + 2 * root.side + 2 * root.margin;
+    height: root.content-h + root.arrows-h + 2 * root.pad + 2 * root.margin;
+
+    function flip(step: int) {
+        root.page = Math.mod(root.page + step + 3, 3);
+        root.page-changed(root.page);
+    }
+
+
+    // No panel of its own: the window is see-through and each tile is its own small glass card.
+    // Faded while the mouse is elsewhere, fully visible when it's over the overlay.
+    hover-area := TouchArea {
+    panel := Rectangle {
+        opacity: hover-area.has-hover ? 1.0 : 0.8;
+        animate opacity { duration: 180ms; }
+        x: root.margin;
+        y: root.margin;
+        width: parent.width - 2 * root.margin;
+        height: parent.height - 2 * root.margin;
+
+        // The "no shortcuts" message gets a card of its own.
+        if root.page == 0 && root.shown == 0: Rectangle {
+            x: root.side;
+            y: root.pad + root.arrows-h;
+            width: parent.width - 2 * root.side;
+            height: root.content-h;
+            border-radius: 12px;
+            background: #262624e6;
+            border-width: 1px;
+            border-color: #ffffff1f;
+        }
+
+        OverlayArrow {
+            x: parent.width / 2 - self.width - 3px;
+            y: root.pad;
+            right: false;
+            clicked => { root.flip(-1); }
+        }
+        OverlayArrow {
+            x: parent.width / 2 + 3px;
+            y: root.pad;
+            right: true;
+            clicked => { root.flip(1); }
+        }
+
+        if root.page == 2: HorizontalLayout {
+            x: root.pad + root.side;
+            y: root.pad + root.arrows-h;
+            width: root.content-w;
+            height: root.content-h;
+            spacing: root.gap;
+            for spot in (root.clean-spots.length == 0 ? [
+                { label: "temp", path: "", size: "…", note: "Measuring…" },
+                { label: "prefetch", path: "", size: "…", note: "Measuring…" },
+                { label: "%temp%", path: "", size: "…", note: "Measuring…" },
+            ] : root.clean-spots): OverlayCleanTile { spot: spot; }
+            OverlayCleanButton {
+                busy: root.cleaning;
+                clicked => { root.clean-temp(); }
+            }
+        }
+
+        if root.page == 1: HorizontalLayout {
+            x: root.pad + root.side;
+            y: root.pad + root.arrows-h;
+            width: root.content-w;
+            height: root.content-h;
+            spacing: root.gap;
+            for st in (root.stats.length == 0 ? [
+                { label: "CPU", value: 0, reading: "…", sub: "Measuring…" },
+                { label: "Memory", value: 0, reading: "…", sub: "Measuring…" },
+                { label: "GPU", value: 0, reading: "…", sub: "Measuring…" },
+            ] : root.stats): OverlayStatTile {
+                stat: st;
+                accent: st.label == "CPU" ? Theme.sky : st.label == "Memory" ? Theme.indigo : Theme.ok;
+            }
+        }
+
+        if root.page == 0: VerticalLayout {
+            x: root.side;
+            y: root.arrows-h;
+            width: parent.width - 2 * root.side;
+            height: root.content-h + 2 * root.pad;
+            padding: root.pad;
+            alignment: center;
+
+            if root.shown > 0: strip := Flickable {
+                width: root.view-w;
+                height: root.grid-h;
+                content-width: root.grid-w;
+                content-height: root.grid-h;
+                // Under the tiles: turns the mouse wheel into sideways scrolling.
+                TouchArea {
+                    width: root.grid-w;
+                    height: root.grid-h;
+                    scroll-event(e) => {
+                        let d = e.delta-x != 0 ? e.delta-x : e.delta-y;
+                        strip.content-x = max(strip.width - root.grid-w, min(0px, strip.content-x + d));
+                        accept
+                    }
+                }
+                for item[i] in root.items: OverlayTile {
+                    x: item.col * (root.tile + root.gap);
+                    y: item.row * (root.tile + root.gap);
+                    // Fade toward an edge that has more tiles past it: the tile at that edge
+                    // is faint, the ones further in are clear.
+                    property <length> left-gap: self.x + strip.content-x;
+                    property <length> right-gap: strip.width - (self.x + strip.content-x + self.width);
+                    property <bool> more-left: strip.content-x < -1px;
+                    property <bool> more-right: strip.content-x > strip.width - root.grid-w + 1px;
+                    property <float> fade-left: self.more-left ? min(1.0, 0.25 + 0.75 * max(0px, self.left-gap) / (root.tile + root.gap)) : 1.0;
+                    property <float> fade-right: self.more-right ? min(1.0, 0.25 + 0.75 * max(0px, self.right-gap) / (root.tile + root.gap)) : 1.0;
+                    opacity: min(self.fade-left, self.fade-right);
+                    item: item;
+                    clicked => { root.open(i); }
+                }
+            }
+
+            if root.shown == 0: VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                Text {
+                    text: "No shortcuts yet. Add apps, folders and sites on the Shortcuts page.";
+                    font-size: 12.5px;
+                    color: #ffffffbf;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 30px;
+                        width: open-text.preferred-width + 24px;
+                        border-radius: 9px;
+                        background: open-touch.has-hover ? #ffffff2e : #ffffff1a;
+                        border-width: 1px;
+                        border-color: #ffffff33;
+                        open-touch := TouchArea { mouse-cursor: pointer; clicked => { root.open-app(); } }
+                        open-text := Text { text: "Open Shortcuts"; font-size: 12px; font-weight: 600; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+    }
     }
 }
